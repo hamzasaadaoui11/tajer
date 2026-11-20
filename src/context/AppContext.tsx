@@ -7,12 +7,14 @@ import {
   Customer,
   Sale,
   PrintSettings,
-  NotificationItem
+  NotificationItem,
+  ProductSize
 } from '../types';
 import { translations, Language, formatMAD } from '../i18n/locales';
 import { db } from '../services/db';
 import { getSupabase, isSupabaseConfigured } from '../services/supabase';
 import { syncEngine } from '../services/sync';
+import { decodeSizesFromDescription, getCartLineKey, sumSizesStock } from '../utils/productSizes';
 
 export type AppView = 
   | 'dashboard' 
@@ -34,6 +36,18 @@ export type AppView =
 
 export interface CartItem extends SaleItem {
   max_stock: number;
+}
+
+export interface CartProductInput {
+  id: string;
+  name: string;
+  barcode: string;
+  sale_price: number;
+  purchase_price: number;
+  current_stock: number;
+  tax_rate?: number;
+  sizes?: ProductSize[];
+  unit?: string;
 }
 
 interface AppContextType {
@@ -90,11 +104,13 @@ interface AppContextType {
 
   // POS State
   cart: CartItem[];
-  addToCart: (product: { id: string; name: string; barcode: string; sale_price: number; purchase_price: number; current_stock: number; tax_rate?: number }) => void;
-  removeFromCart: (productId: string) => void;
-  updateCartQty: (productId: string, quantity: number) => void;
-  updateCartPrice: (productId: string, unitPrice: number) => void;
-  updateCartDiscount: (productId: string, discount: number) => void;
+  addToCart: (product: CartProductInput, size?: string) => void;
+  removeFromCart: (productId: string, size?: string) => void;
+  updateCartQty: (productId: string, quantity: number, size?: string) => void;
+  updateCartPrice: (productId: string, unitPrice: number, size?: string) => void;
+  updateCartDiscount: (productId: string, discount: number, size?: string) => void;
+  pendingSizeProduct: CartProductInput | null;
+  setPendingSizeProduct: (product: CartProductInput | null) => void;
   cartDiscount: number;
   setCartDiscount: (discount: number) => void;
   cartCustomer: Customer | null;
@@ -132,6 +148,7 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Concurrency guard to avoid onAuthStateChange and loginWithSupabase colliding
   const isManualLoggingInRef = useRef<boolean>(false);
+  const isDemoModeRef = useRef<boolean>(false);
 
   // 1. Initial State from DB
   const [initData] = useState(() => db.initialize());
@@ -142,21 +159,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 1.1 Supabase Authentication State (declared first to avoid Temporal Dead Zone reference errors in routing hooks)
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
-  const [authEmail, setAuthEmail] = useState<string>(() => {
-    return localStorage.getItem('tajer_remembered_email') || '';
-  });
+  const [authEmail, setAuthEmail] = useState<string>('');
 
   const [isOnboardingComplete, setIsOnboardingComplete] = useState<boolean>(() => {
     return db.isOnboardingComplete();
   });
 
-  const [lang, setLangState] = useState<Language>(() => {
-    return (localStorage.getItem('tajer_lang') as Language) || 'ar';
-  });
+  const [lang, setLangState] = useState<Language>('ar');
 
-  const [isDark, setIsDarkState] = useState<boolean>(() => {
-    return false;
-  });
+  const [isDark, setIsDarkState] = useState<boolean>(false);
 
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline'>(
@@ -217,15 +228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Reactive listener: whenever syncEngine pushes or pulls data, automatically bump dataVersion across all views
   useEffect(() => {
-    const unsub = syncEngine.onSyncComplete(res => {
-      setDataVersion(v => v + 1);
-    });
-    return unsub;
-  }, []);
-
-  // Reactive listener: whenever IndexedDB finishes warming product photos, immediately refresh views
-  useEffect(() => {
-    const unsub = db.onIdbLoaded(() => {
+    const unsub = syncEngine.onSyncComplete(() => {
       setDataVersion(v => v + 1);
     });
     return unsub;
@@ -466,6 +469,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setUserState(tenantInit.user);
               setAuthEmail(session.user.email || '');
 
+              if (session.user.user_metadata?.lang === 'fr' || session.user.user_metadata?.lang === 'ar') {
+                setLangState(session.user.user_metadata.lang);
+              }
+              if (session.user.user_metadata?.theme === 'dark' || session.user.user_metadata?.theme === 'light') {
+                setIsDarkState(session.user.user_metadata.theme === 'dark');
+              }
+
               // Check if account already completed onboarding in cloud/previous device
               const res = await resolveOnboardingStatusAndRestore(session.user.id, session.user.user_metadata, session.user.email);
               if (res.restoredBusiness) {
@@ -480,6 +490,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (isMounted) {
                 setIsOnboardingComplete(res.completed);
                 setIsAuthenticated(true);
+                const targetHashView = parseHash();
+                setCurrentView(res.completed ? (targetHashView === 'onboarding' ? 'dashboard' : targetHashView) : 'onboarding');
 
                 // Direct online database synchronization before unveiling the view
                 try {
@@ -487,14 +499,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   await syncEngine.pullProductsDirectly(targetBizId);
                   await Promise.race([
                     syncEngine.syncAll(),
-                    new Promise(resolve => setTimeout(resolve, 6000))
+                    new Promise(resolve => setTimeout(resolve, 12000))
                   ]);
                 } catch (e) {
                   console.warn('Initial online sync notice:', e);
                 }
 
                 if (isMounted) {
-                  await db.loadFromIndexedDB();
                   setDataVersion(v => v + 1);
                   setIsAuthChecking(false);
                   return;
@@ -532,6 +543,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setBranchState(tenantInit.branch);
           setUserState(tenantInit.user);
           setAuthEmail(session.user.email || '');
+          if (session.user.user_metadata?.lang === 'fr' || session.user.user_metadata?.lang === 'ar') {
+            setLangState(session.user.user_metadata.lang);
+          }
+          if (session.user.user_metadata?.theme === 'dark' || session.user.user_metadata?.theme === 'light') {
+            setIsDarkState(session.user.user_metadata.theme === 'dark');
+          }
 
           const res = await resolveOnboardingStatusAndRestore(session.user.id, session.user.user_metadata, session.user.email);
           if (res.restoredBusiness) {
@@ -543,18 +560,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           db.migrateGuestDataTo(session.user.id, res.restoredBusiness?.id || tenantInit.business.id);
           setIsOnboardingComplete(res.completed);
           setIsAuthenticated(true);
+          const targetHashView = parseHash();
+          setCurrentView(res.completed ? (targetHashView === 'onboarding' ? 'dashboard' : targetHashView) : 'onboarding');
           try {
             const targetBizId = res.restoredBusiness?.id || tenantInit.business.id;
             await syncEngine.pullProductsDirectly(targetBizId);
             await Promise.race([
               syncEngine.syncAll(),
-              new Promise(resolve => setTimeout(resolve, 6000))
+              new Promise(resolve => setTimeout(resolve, 12000))
             ]);
           } catch {}
-          await db.loadFromIndexedDB();
           setDataVersion(v => v + 1);
         } else if (event === 'SIGNED_OUT') {
+          isDemoModeRef.current = false;
+          db.clearTenantMemory();
           setIsAuthenticated(false);
+          setIsOnboardingComplete(false);
           setAuthEmail('');
         }
       });
@@ -595,7 +616,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (data.user) {
-        localStorage.removeItem('tajer_demo_mode');
+        isDemoModeRef.current = false;
         db.setTenantId(data.user.id);
         const tenantInit = db.initialize({
           id: data.user.id,
@@ -605,6 +626,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setBranchState(tenantInit.branch);
         setUserState(tenantInit.user);
         setAuthEmail(data.user.email || '');
+        if (data.user.user_metadata?.lang === 'fr' || data.user.user_metadata?.lang === 'ar') {
+          setLangState(data.user.user_metadata.lang);
+        }
+        if (data.user.user_metadata?.theme === 'dark' || data.user.user_metadata?.theme === 'light') {
+          setIsDarkState(data.user.user_metadata.theme === 'dark');
+        }
 
         // Resolve onboarding from cloud to see if this account already finished on PC or another phone
         const res = await resolveOnboardingStatusAndRestore(data.user.id, data.user.user_metadata, data.user.email);
@@ -618,7 +645,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         setIsOnboardingComplete(res.completed);
         setIsAuthenticated(true);
-        setCurrentView('dashboard');
+        setCurrentView(res.completed ? 'dashboard' : 'onboarding');
 
         // Await online database synchronization before concluding login so products are ready
         try {
@@ -626,12 +653,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await syncEngine.pullProductsDirectly(targetBizId);
           await Promise.race([
             syncEngine.syncAll(),
-            new Promise(resolve => setTimeout(resolve, 6000))
+            new Promise(resolve => setTimeout(resolve, 12000))
           ]);
         } catch (e) {
           console.warn('Login sync notice:', e);
         }
-        await db.loadFromIndexedDB();
         setDataVersion(v => v + 1);
         return { success: true };
       }
@@ -645,7 +671,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const loginOfflineDemo = () => {
-    localStorage.setItem('tajer_demo_mode', 'true');
+    isDemoModeRef.current = true;
     db.setTenantId('demo');
     const demoInit = db.initialize();
     setBusinessState(demoInit.business);
@@ -657,7 +683,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = async () => {
-    localStorage.removeItem('tajer_demo_mode');
+    isDemoModeRef.current = false;
     const supabase = getSupabase();
     if (supabase) {
       try {
@@ -666,15 +692,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('Sign out error:', e);
       }
     }
+    db.clearTenantMemory();
+    setCart([]);
+    setCartCustomer(null);
+    setCartDiscount(0);
+    setIsOnboardingComplete(false);
     setIsAuthenticated(false);
     setAuthEmail('');
+    setCurrentView('dashboard');
+    if (typeof window !== 'undefined') {
+      window.location.hash = '';
+    }
   };
 
   const updatePassword = async (
     newPassword: string, 
     currentPassword?: string
   ): Promise<{ success: boolean; error?: string }> => {
-    if (localStorage.getItem('tajer_demo_mode') === 'true') {
+    if (isDemoModeRef.current) {
       return { success: true };
     }
 
@@ -855,6 +890,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   if (p.is_active === false) {
                     db.removeProductLocally(p.id);
                   } else {
+                    const decoded = decodeSizesFromDescription(p.description);
                     db.saveProduct({
                       id: p.id,
                       business_id: p.business_id || business.id,
@@ -864,10 +900,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                       sku: p.sku || '',
                       name: p.name,
                       description: p.description,
+                      sizes: decoded.sizes,
                       purchase_price: Number(p.purchase_price || 0),
                       sale_price: Number(p.sale_price || 0),
                       wholesale_price: p.wholesale_price ? Number(p.wholesale_price) : undefined,
-                      current_stock: Number(p.current_stock || 0),
+                      current_stock: decoded.sizes && decoded.sizes.length > 0 ? sumSizesStock(decoded.sizes) : Number(p.current_stock || 0),
                       min_stock: Number(p.min_stock || 0),
                       unit: p.unit || 'قطعة',
                       tax_rate: Number(p.tax_rate ?? 20),
@@ -986,14 +1023,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'postgres_changes',
             { event: '*', schema: 'public', table: 'sales' },
             (payload: any) => {
-              if (payload.eventType === 'INSERT' && payload.new && payload.new.business_id === business.id) {
-                // If new sale from another device, insert directly into local sales if not existing
-                const existing = db.getSales(business.id).find(s => s.id === payload.new.id);
-                if (!existing) {
-                  const currentSales = db.getSales(business.id);
-                  db.set('sales', [payload.new, ...currentSales]);
+              if (payload.eventType === 'DELETE' && payload.old?.id) {
+                const currentSales = db.getSales(business.id);
+                const nextSales = currentSales.filter(s => s.id !== payload.old.id);
+                if (nextSales.length !== currentSales.length) {
+                  db.set('sales', nextSales);
                   setDataVersion(v => v + 1);
                 }
+              } else if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new && payload.new.business_id === business.id) {
+                const rs = payload.new;
+                const mappedSale: Sale = {
+                  id: rs.id,
+                  business_id: rs.business_id,
+                  branch_id: rs.branch_id || branch.id,
+                  invoice_number: rs.invoice_number,
+                  customer_id: rs.customer_id,
+                  customer_name: rs.customer_name || 'زبون عام',
+                  items: rs.items || [],
+                  subtotal: Number(rs.subtotal || 0),
+                  discount: Number(rs.discount || 0),
+                  tax_total: Number(rs.tax_total || 0),
+                  total: Number(rs.total || 0),
+                  amount_paid: Number(rs.amount_paid || 0),
+                  amount_due: Number(rs.amount_due || 0),
+                  payment_method: rs.payment_method || 'CASH',
+                  status: rs.status || 'COMPLETED',
+                  user_name: rs.user_name || 'كاشير',
+                  notes: rs.notes,
+                  created_at: rs.created_at || new Date().toISOString(),
+                };
+                const currentSales = db.getSales(business.id);
+                const idx = currentSales.findIndex(s => s.id === rs.id);
+                if (idx === -1) {
+                  db.set('sales', [mappedSale, ...currentSales]);
+                } else {
+                  currentSales[idx] = mappedSale;
+                  db.set('sales', [...currentSales]);
+                }
+                setDataVersion(v => v + 1);
               }
             }
           )
@@ -1020,14 +1087,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Set HTML dir and lang based on chosen language
   useEffect(() => {
-    localStorage.setItem('tajer_lang', lang);
     const html = document.documentElement;
     html.lang = lang;
     html.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
   useEffect(() => {
-    localStorage.setItem('tajer_theme', isDark ? 'dark' : 'light');
     if (isDark) {
       document.documentElement.classList.add('dark');
     } else {
@@ -1035,9 +1100,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isDark]);
 
-  const setLang = (newLang: Language) => setLangState(newLang);
-  const setIsDark = (val: boolean) => setIsDarkState(val);
-  const toggleTheme = () => setIsDarkState(prev => !prev);
+  const setLang = (newLang: Language) => {
+    setLangState(newLang);
+    if (isAuthenticated && !isDemoModeRef.current) {
+      const supabase = getSupabase();
+      if (supabase) {
+        supabase.auth.updateUser({ data: { lang: newLang } }).catch(() => {});
+      }
+    }
+  };
+  const setIsDark = (val: boolean) => {
+    setIsDarkState(val);
+    if (isAuthenticated && !isDemoModeRef.current) {
+      const supabase = getSupabase();
+      if (supabase) {
+        supabase.auth.updateUser({ data: { theme: val ? 'dark' : 'light' } }).catch(() => {});
+      }
+    }
+  };
+  const toggleTheme = () => setIsDark(!isDark);
 
   // Onboarding status (moved to top of provider)
 
@@ -1186,6 +1267,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cartDiscount, setCartDiscount] = useState<number>(0);
   const [cartCustomer, setCartCustomer] = useState<Customer | null>(null);
   const [activeSaleReceipt, setActiveSaleReceipt] = useState<Sale | null>(null);
+  const [pendingSizeProduct, setPendingSizeProduct] = useState<CartProductInput | null>(null);
 
   // Barcode Scanner Modal State
   const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
@@ -1208,20 +1290,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPrintSettingsState(settings);
   };
 
-  const addToCart = (product: {
-    id: string;
-    name: string;
-    barcode: string;
-    sale_price: number;
-    purchase_price: number;
-    current_stock: number;
-    tax_rate?: number;
-  }) => {
+  const addToCart = (product: CartProductInput, size?: string) => {
+    const hasSizes = Array.isArray(product.sizes) && product.sizes.length > 0;
+    if (hasSizes && !size) {
+      setPendingSizeProduct(product);
+      return;
+    }
+
+    const cleanSize = size?.trim() || undefined;
+    const sizeStock = cleanSize && hasSizes
+      ? (product.sizes!.find(s => s.size.trim().toUpperCase() === cleanSize.toUpperCase())?.stock ?? product.current_stock)
+      : product.current_stock;
+    const targetKey = getCartLineKey(product.id, cleanSize);
+
     setCart(prev => {
-      const existing = prev.find(item => item.product_id === product.id);
+      const existing = prev.find(item => getCartLineKey(item.product_id, item.size) === targetKey);
       if (existing) {
         return prev.map(item =>
-          item.product_id === product.id
+          getCartLineKey(item.product_id, item.size) === targetKey
             ? {
                 ...item,
                 quantity: item.quantity + 1,
@@ -1235,6 +1321,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         product_id: product.id,
         product_name: product.name,
         barcode: product.barcode,
+        size: cleanSize,
         quantity: 1,
         unit_price: product.sale_price,
         purchase_price: product.purchase_price,
@@ -1242,25 +1329,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subtotal: product.sale_price,
         tax_amount: 0,
         total: product.sale_price,
-        max_stock: product.current_stock,
+        max_stock: sizeStock,
       };
       return [...prev, newItem];
     });
   };
 
-  const removeFromCart = (productId: string) => {
-    setCart(prev => prev.filter(item => item.product_id !== productId));
+  const removeFromCart = (productId: string, size?: string) => {
+    const targetKey = getCartLineKey(productId, size);
+    setCart(prev => prev.filter(item => getCartLineKey(item.product_id, item.size) !== targetKey));
   };
 
-  const updateCartQty = (productId: string, quantity: number) => {
+  const updateCartQty = (productId: string, quantity: number, size?: string) => {
     if (quantity <= 0) {
-      removeFromCart(productId);
+      removeFromCart(productId, size);
       return;
     }
     const cleanQty = Math.round(quantity * 1000) / 1000;
+    const targetKey = getCartLineKey(productId, size);
     setCart(prev =>
       prev.map(item =>
-        item.product_id === productId
+        getCartLineKey(item.product_id, item.size) === targetKey
           ? {
               ...item,
               quantity: cleanQty,
@@ -1272,11 +1361,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  const updateCartPrice = (productId: string, unitPrice: number) => {
+  const updateCartPrice = (productId: string, unitPrice: number, size?: string) => {
     const cleanPrice = Math.max(0, Math.round(unitPrice * 100) / 100);
+    const targetKey = getCartLineKey(productId, size);
     setCart(prev =>
       prev.map(item =>
-        item.product_id === productId
+        getCartLineKey(item.product_id, item.size) === targetKey
           ? {
               ...item,
               unit_price: cleanPrice,
@@ -1288,10 +1378,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  const updateCartDiscount = (productId: string, discount: number) => {
+  const updateCartDiscount = (productId: string, discount: number, size?: string) => {
+    const targetKey = getCartLineKey(productId, size);
     setCart(prev =>
       prev.map(item =>
-        item.product_id === productId
+        getCartLineKey(item.product_id, item.size) === targetKey
           ? {
               ...item,
               discount,
@@ -1370,6 +1461,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateCartQty,
         updateCartPrice,
         updateCartDiscount,
+        pendingSizeProduct,
+        setPendingSizeProduct,
         cartDiscount,
         setCartDiscount,
         cartCustomer,

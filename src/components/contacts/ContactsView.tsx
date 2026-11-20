@@ -32,6 +32,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
   }, [business.id]);
 
   const [activeTab, setActiveTab] = useState<'customers' | 'suppliers'>(initialType);
+  React.useEffect(() => {
+    setActiveTab(initialType);
+  }, [initialType]);
   const [search, setSearch] = useState('');
 
   // Customer Modal
@@ -125,11 +128,11 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
     <div className={`max-w-7xl mx-auto p-3 sm:p-6 pb-24 ${lang === 'ar' ? 'text-right' : 'text-left'} space-y-4`}>
       
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl w-full sm:w-auto">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl w-full sm:w-auto">
           <button
             onClick={() => setActiveTab('customers')}
-            className={`flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'customers' ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-400 shadow-xs' : 'text-slate-500'
             }`}
           >
@@ -138,7 +141,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
           </button>
           <button
             onClick={() => setActiveTab('suppliers')}
-            className={`flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'suppliers' ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-400 shadow-xs' : 'text-slate-500'
             }`}
           >
@@ -168,7 +171,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
               setIsSupplierModalOpen(true);
             }
           }}
-          className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer"
+          className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-sm shadow-teal-600/20 active:scale-95 transition cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>
@@ -273,7 +276,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {activeTab === 'customers' ? (
           filteredCustomers.map(c => (
-            <div key={c.id} className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
+            <div key={c.id} className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex justify-between items-start">
                   <div>
@@ -285,10 +288,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
                   </div>
 
                   <div className={lang === 'ar' ? 'text-left' : 'text-right'}>
-                    <div className="text-xs font-bold text-amber-600">
+                    <div className="text-xs font-bold text-amber-600 tabular-nums">
                       {lang === 'ar' ? 'كريدي:' : 'Crédit :'} {formatCurrency(c.total_debt)}
                     </div>
-                    <div className="text-[10px] text-slate-400">
+                    <div className="text-[10px] text-slate-400 tabular-nums">
                       {lang === 'ar' ? 'المشتريات:' : 'Achats :'} {formatCurrency(c.total_spent)}
                     </div>
                   </div>
@@ -342,7 +345,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
           ))
         ) : (
           filteredSuppliers.map(s => (
-            <div key={s.id} className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
+            <div key={s.id} className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex justify-between items-start">
                   <div>
@@ -354,10 +357,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({ initialType = 'custo
                   </div>
 
                   <div className={lang === 'ar' ? 'text-left' : 'text-right'}>
-                    <div className="text-xs font-bold text-rose-600">
+                    <div className="text-xs font-bold text-rose-600 tabular-nums">
                       {lang === 'ar' ? 'مستحق:' : 'Dû (Dette) :'} {formatCurrency(s.total_debt)}
                     </div>
-                    <div className="text-[10px] text-slate-400">
+                    <div className="text-[10px] text-slate-400 tabular-nums">
                       {lang === 'ar' ? 'إجمالي التوريدات:' : 'Total achats :'} {formatCurrency(s.total_purchased)}
                     </div>
                   </div>

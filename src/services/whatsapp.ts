@@ -21,7 +21,7 @@ export function formatToWhatsAppNumber(phone: string): string {
  */
 export function generateSaleWhatsAppText(sale: Sale, business: Business): string {
   const itemsText = sale.items
-    .map(i => `▪ ${i.product_name} x ${i.quantity} = ${formatMAD(i.total)}`)
+    .map(i => `▪ ${i.product_name}${i.size ? ` (${i.size})` : ''} x ${i.quantity} = ${formatMAD(i.total)}`)
     .join('\n');
 
   return `🧾 *فاتورة مبيعات - ${business.name}*

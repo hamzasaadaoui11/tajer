@@ -1,6 +1,7 @@
 import React from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/common/Header';
+import { Sidebar } from './components/common/Sidebar';
 import { BottomNav } from './components/common/BottomNav';
 import { OnboardingView } from './components/onboarding/OnboardingView';
 import { DashboardView } from './components/dashboard/DashboardView';
@@ -17,8 +18,10 @@ import { SettingsView } from './components/settings/SettingsView';
 import { ReceiptModal } from './components/common/ReceiptModal';
 import { PWAInstallPrompt } from './components/common/PWAInstallPrompt';
 import { BarcodeScannerModal } from './components/common/BarcodeScannerModal';
+import { SizePickerModal } from './components/common/SizePickerModal';
 import { LoginView } from './components/auth/LoginView';
 import { BlockedAccountView } from './components/auth/BlockedAccountView';
+import { LandingPage } from './components/landing/LandingPage';
 import { isAccountBlocked } from './services/accessControl';
 
 const AppContent: React.FC = () => {
@@ -30,8 +33,11 @@ const AppContent: React.FC = () => {
     activeSaleReceipt,
     authEmail,
     user,
-    lang 
+    lang,
+    setLang
   } = useApp();
+
+  const [showLogin, setShowLogin] = React.useState(false);
 
   if (isAuthChecking) {
     return (
@@ -45,7 +51,10 @@ const AppContent: React.FC = () => {
   }
 
   if (!isAuthenticated) {
-    return <LoginView />;
+    if (showLogin) {
+      return <LoginView onBackToLanding={() => setShowLogin(false)} />;
+    }
+    return <LandingPage onOpenLogin={() => setShowLogin(true)} lang={lang} setLang={setLang} />;
   }
 
   // Check if account is blocked (e.g. zozo@gmail.com unpaid subscription)
@@ -59,25 +68,37 @@ const AppContent: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
-      {/* Top Application Header */}
-      <Header />
+    <div className="min-h-screen bg-[#FAFBFD] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex font-sans transition-colors duration-200">
+      {/* Desktop Persistent Sidebar */}
+      <Sidebar />
 
-      {/* Main Body View */}
-      <main className={`flex-1 w-full ${currentView === 'pos' ? 'overflow-hidden h-[calc(100vh-7.5rem)] pb-2 sm:pb-0' : 'overflow-y-auto pb-20'}`}>
-        {currentView === 'dashboard' && <DashboardView />}
-        {currentView === 'pos' && <POSView />}
-        {(currentView === 'products' || currentView === 'stock') && <ProductsView />}
-        {currentView === 'debts' && <DebtsView />}
-        {currentView === 'cash' && <CashView />}
-        {currentView === 'expenses' && <ExpensesView />}
-        {currentView === 'sales' && <SalesView />}
-        {currentView === 'purchases' && <PurchasesView />}
-        {currentView === 'customers' && <ContactsView initialType="customers" />}
-        {currentView === 'suppliers' && <ContactsView initialType="suppliers" />}
-        {currentView === 'reports' && <ReportsView />}
-        {(currentView === 'settings' || currentView === 'users' || currentView === 'branches') && <SettingsView />}
-      </main>
+      {/* Main Content Shell */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Application Header */}
+        <Header />
+
+        {/* Main Body View */}
+        <main
+          className={`flex-1 w-full ${
+            currentView === 'pos'
+              ? 'overflow-y-auto pb-20 lg:pb-0 lg:overflow-hidden lg:h-[calc(100vh-4rem)]'
+              : 'overflow-y-auto pb-20 lg:pb-6'
+          }`}
+        >
+          {currentView === 'dashboard' && <DashboardView />}
+          {currentView === 'pos' && <POSView />}
+          {(currentView === 'products' || currentView === 'stock') && <ProductsView />}
+          {currentView === 'debts' && <DebtsView />}
+          {currentView === 'cash' && <CashView />}
+          {currentView === 'expenses' && <ExpensesView />}
+          {currentView === 'sales' && <SalesView />}
+          {currentView === 'purchases' && <PurchasesView />}
+          {currentView === 'customers' && <ContactsView key="customers" initialType="customers" />}
+          {currentView === 'suppliers' && <ContactsView key="suppliers" initialType="suppliers" />}
+          {currentView === 'reports' && <ReportsView />}
+          {(currentView === 'settings' || currentView === 'users' || currentView === 'branches') && <SettingsView />}
+        </main>
+      </div>
 
       {/* Bottom Sticky Mobile Navigation */}
       <BottomNav />
@@ -87,6 +108,9 @@ const AppContent: React.FC = () => {
 
       {/* Global Barcode Scanner Modal */}
       <BarcodeScannerModal />
+
+      {/* Product Size Selection Modal */}
+      <SizePickerModal />
     </div>
   );
 };

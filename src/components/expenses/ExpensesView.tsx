@@ -33,12 +33,15 @@ export const ExpensesView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'week' | 'month'>('all');
 
+  const getLocalDatetimeValue = (d = new Date()) =>
+    new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().substring(0, 16);
+
   // Expense Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [expAmount, setExpAmount] = useState('');
   const [expCategory, setExpCategory] = useState('الماء (Eau)');
   const [expDesc, setExpDesc] = useState('');
-  const [expDate, setExpDate] = useState(new Date().toISOString().substring(0, 16)); // YYYY-MM-DDTHH:MM
+  const [expDate, setExpDate] = useState(() => getLocalDatetimeValue());
   const [expPayMethod, setExpPayMethod] = useState<'CASH' | 'TRANSFER' | 'CREDIT'>('CASH');
 
   // Pagination
@@ -164,7 +167,7 @@ export const ExpensesView: React.FC = () => {
     // Clear and close
     setExpAmount('');
     setExpDesc('');
-    setExpDate(new Date().toISOString().substring(0, 16));
+    setExpDate(getLocalDatetimeValue());
     setExpPayMethod('CASH');
     setIsModalOpen(false);
     setCurrentPage(1);
@@ -202,10 +205,10 @@ export const ExpensesView: React.FC = () => {
 
         <button
           onClick={() => {
-            setExpDate(new Date().toISOString().substring(0, 16));
+            setExpDate(getLocalDatetimeValue());
             setIsModalOpen(true);
           }}
-          className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-all shadow-md shadow-rose-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
+          className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-all shadow-sm shadow-rose-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>{lang === 'ar' ? 'تسجيل مصروف جديد' : 'Nouvelle dépense'}</span>
@@ -216,46 +219,46 @@ export const ExpensesView: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         
         {/* Today's Expenses */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-5 shadow-xs flex items-center justify-between">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center justify-between">
           <div>
             <span className="text-xs text-slate-400 font-bold block">
               {lang === 'ar' ? 'مجموع مصاريف اليوم' : "Dépenses d'aujourd'hui"}
             </span>
-            <span className="text-2xl font-black tracking-tight text-rose-600 mt-1 block">
+            <span className="text-2xl font-black tracking-tight tabular-nums text-rose-600 mt-1 block">
               {formatCurrency(stats.todayTotal)}
             </span>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/30 flex items-center justify-center text-rose-600">
+          <div className="w-12 h-12 rounded-xl bg-rose-50 dark:bg-rose-950/30 flex items-center justify-center text-rose-600">
             <Calendar className="w-6 h-6" />
           </div>
         </div>
 
         {/* This Month's Expenses */}
-        <div className="bg-rose-600 text-white rounded-3xl p-5 shadow-md shadow-rose-600/20 flex items-center justify-between">
+        <div className="bg-rose-600 text-white rounded-2xl p-5 shadow-sm shadow-rose-600/20 flex items-center justify-between">
           <div>
             <span className="text-xs text-rose-100 font-semibold block">
               {lang === 'ar' ? 'إجمالي مصاريف هذا الشهر' : 'Dépenses ce mois-ci'}
             </span>
-            <span className="text-2xl sm:text-3xl font-black tracking-tight mt-1 block">
+            <span className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-1 block">
               {formatCurrency(stats.monthTotal)}
             </span>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-xs flex items-center justify-center">
+          <div className="w-12 h-12 rounded-xl bg-white/15 flex items-center justify-center">
             <DollarSign className="w-6 h-6" />
           </div>
         </div>
 
         {/* Total Expenses Overall */}
-        <div className="bg-slate-900 text-white rounded-3xl p-5 shadow-sm flex items-center justify-between">
+        <div className="bg-slate-900 text-white rounded-2xl p-5 shadow-sm flex items-center justify-between">
           <div>
             <span className="text-xs text-slate-400 font-bold block">
               {lang === 'ar' ? 'إجمالي المصاريف المسجلة' : 'Total des dépenses'}
             </span>
-            <span className="text-2xl font-black tracking-tight text-slate-200 mt-1 block">
+            <span className="text-2xl font-black tracking-tight tabular-nums text-slate-200 mt-1 block">
               {formatCurrency(stats.totalAll)}
             </span>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-white/5 flex items-center justify-center text-slate-400">
+          <div className="w-12 h-12 rounded-xl bg-white/10 flex items-center justify-center text-slate-400">
             <TrendingDown className="w-6 h-6" />
           </div>
         </div>
@@ -300,7 +303,7 @@ export const ExpensesView: React.FC = () => {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3">
         
         {/* Search input */}
         <div className="relative flex-1">
@@ -318,10 +321,10 @@ export const ExpensesView: React.FC = () => {
         </div>
 
         {/* Date Quick Filters */}
-        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl shrink-0">
+        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0">
           <button
             onClick={() => handleDateFilterChange('all')}
-            className={`flex-1 md:flex-none px-4 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+            className={`flex-1 md:flex-none px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               dateFilter === 'all'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -331,7 +334,7 @@ export const ExpensesView: React.FC = () => {
           </button>
           <button
             onClick={() => handleDateFilterChange('today')}
-            className={`flex-1 md:flex-none px-4 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+            className={`flex-1 md:flex-none px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               dateFilter === 'today'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -341,7 +344,7 @@ export const ExpensesView: React.FC = () => {
           </button>
           <button
             onClick={() => handleDateFilterChange('week')}
-            className={`flex-1 md:flex-none px-4 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+            className={`flex-1 md:flex-none px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               dateFilter === 'week'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -351,7 +354,7 @@ export const ExpensesView: React.FC = () => {
           </button>
           <button
             onClick={() => handleDateFilterChange('month')}
-            className={`flex-1 md:flex-none px-4 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+            className={`flex-1 md:flex-none px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               dateFilter === 'month'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -364,7 +367,7 @@ export const ExpensesView: React.FC = () => {
       </div>
 
       {/* Main Expenses List Container */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {filteredExpenses.length === 0 ? (
             <div className="p-12 text-center text-slate-400 text-xs space-y-2">

@@ -391,7 +391,7 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
       `المورد: ${purchase.supplier_name}`,
       `التاريخ: ${new Date(purchase.created_at).toLocaleDateString('ar-MA')}`,
       `-----------------------------`,
-      ...purchase.items.map(it => `• ${it.product_name} × ${it.quantity} = ${formatMAD(it.total)}`),
+      ...purchase.items.map(it => `• ${it.product_name}${it.size ? ` (${it.size})` : ''} × ${it.quantity} = ${formatMAD(it.total)}`),
       `-----------------------------`,
       `*الإجمالي: ${formatMAD(purchase.total)}*`,
       `المدفوع: ${formatMAD(purchase.amount_paid)}`,
@@ -649,7 +649,12 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
                       {purchase.items.map((it, idx) => (
                         <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50/60' : ''}>
                           <td className={`py-2 px-3 font-semibold text-slate-800 ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
-                            {it.product_name}
+                            <span>{it.product_name}</span>
+                            {it.size && (
+                              <span className="ms-1.5 inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-black text-slate-700" dir="ltr">
+                                {it.size}
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-center font-bold font-mono text-slate-800">
                             {it.quantity}
@@ -872,7 +877,7 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
                     {purchase.items.map((it, idx) => (
                       <tr key={idx}>
                         <td className={`py-1 font-medium leading-tight ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
-                          {it.product_name}
+                          {it.product_name}{it.size ? ` (${it.size})` : ''}
                           <div className="text-[9px] text-slate-500 font-sans">
                             {formatMAD(it.unit_cost, lang)} {lang === 'ar' ? 'لقطعة' : '/pc'}
                           </div>

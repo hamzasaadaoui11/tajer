@@ -45,11 +45,11 @@ export const BottomNav: React.FC = () => {
   return (
     <>
       {/* Bottom Nav Bar on Mobile & Tablet */}
-      <nav className="fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 transition-colors shadow-lg">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 transition-colors shadow-lg">
         <div className="max-w-md mx-auto grid grid-cols-5 h-16 px-1">
           {mainTabs.map(tab => {
             const Icon = tab.icon;
-            const isActive = currentView === tab.id || (tab.id === 'stock' && currentView === 'products');
+            const isActive = currentView === tab.id || (tab.id === 'products' && currentView === 'stock');
             return (
               <button
                 key={tab.id}

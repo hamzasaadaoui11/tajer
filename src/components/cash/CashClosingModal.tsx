@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
+import { syncEngine } from '../../services/sync';
 import { CashClosing, Sale, CashTransaction } from '../../types';
 
 interface CashClosingModalProps {
@@ -30,7 +31,7 @@ export const CashClosingModal: React.FC<CashClosingModalProps> = ({
 }) => {
   const { business, branch, user, formatCurrency, refreshData, lang } = useApp();
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = new Date().toLocaleDateString('en-CA');
   const [closingDate, setClosingDate] = useState(initialDate || todayStr);
   const [actualBalanceInput, setActualBalanceInput] = useState<string>('');
   const [notes, setNotes] = useState('');
@@ -52,10 +53,15 @@ export const CashClosingModal: React.FC<CashClosingModalProps> = ({
   const allSales = useMemo(() => db.getSales(business.id, branch.id), [business.id, branch.id]);
   const allCashTx = useMemo(() => db.getCashTransactions(business.id, branch.id), [business.id, branch.id]);
 
-  // Aggregate metrics for the chosen closing date
+  // Aggregate metrics for the chosen closing date (using local calendar date)
   const daySummary = useMemo(() => {
+    const getLocalDateKey = (iso: string) => {
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? iso.slice(0, 10) : d.toLocaleDateString('en-CA');
+    };
+
     // 1. Sales for date
-    const daySales = allSales.filter(s => s.created_at.startsWith(closingDate));
+    const daySales = allSales.filter(s => getLocalDateKey(s.created_at) === closingDate);
     let totalCashSales = 0;
     let totalCardSales = 0;
     let totalCreditSales = 0;
@@ -72,7 +78,7 @@ export const CashClosingModal: React.FC<CashClosingModalProps> = ({
     }
 
     // 2. Cash Transactions for date
-    const dayCashTx = allCashTx.filter(t => t.created_at.startsWith(closingDate));
+    const dayCashTx = allCashTx.filter(t => getLocalDateKey(t.created_at) === closingDate);
     let totalDebtRecovered = 0;
     let totalCashIn = 0;
     let totalExpenses = 0;
@@ -95,7 +101,7 @@ export const CashClosingModal: React.FC<CashClosingModalProps> = ({
     }
 
     // 3. Opening balance before start of this date
-    const priorTx = allCashTx.filter(t => t.created_at < `${closingDate}T00:00:00`);
+    const priorTx = allCashTx.filter(t => getLocalDateKey(t.created_at) < closingDate);
     let openingBalance = 0;
     for (const pt of priorTx) {
       if (pt.type === 'IN') openingBalance += pt.amount;
@@ -180,6 +186,7 @@ export const CashClosingModal: React.FC<CashClosingModalProps> = ({
 
     db.saveCashClosing(closingRecord);
     refreshData();
+    syncEngine.syncAll().then(refreshData).catch(() => {});
     onSuccess(closingRecord);
   };
 

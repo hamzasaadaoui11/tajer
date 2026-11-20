@@ -31,10 +31,11 @@ import { syncEngine } from '../../services/sync';
 import { ProductImageModal } from '../common/ProductImageModal';
 import { ProductImage } from '../common/ProductImage';
 import { imageService } from '../../services/imageService';
+import { getCartLineKey } from '../../utils/productSizes';
 
 interface CartPriceInputProps {
   item: CartItem;
-  updateCartPrice: (productId: string, unitPrice: number) => void;
+  updateCartPrice: (productId: string, unitPrice: number, size?: string) => void;
 }
 
 const CartPriceInput: React.FC<CartPriceInputProps> = ({ item, updateCartPrice }) => {
@@ -54,7 +55,7 @@ const CartPriceInput: React.FC<CartPriceInputProps> = ({ item, updateCartPrice }
         setTextVal(raw);
         const parsed = parseFloat(raw.replace(',', '.'));
         if (!isNaN(parsed)) {
-          updateCartPrice(item.product_id, parsed);
+          updateCartPrice(item.product_id, parsed, item.size);
         }
       }}
       onBlur={() => {
@@ -63,18 +64,18 @@ const CartPriceInput: React.FC<CartPriceInputProps> = ({ item, updateCartPrice }
           setTextVal(item.unit_price.toString());
         } else {
           setTextVal(parsed.toString());
-          updateCartPrice(item.product_id, parsed);
+          updateCartPrice(item.product_id, parsed, item.size);
         }
       }}
-      className="w-20 px-1.5 py-0.5 rounded-lg border border-teal-500 bg-white dark:bg-slate-900 text-xs font-extrabold text-teal-700 dark:text-teal-300 shadow-xs"
+      className="w-20 h-7 px-1.5 rounded-lg border border-teal-500 bg-white dark:bg-slate-900 text-xs font-extrabold text-teal-700 dark:text-teal-300 shadow-xs tabular-nums leading-normal"
     />
   );
 };
 
 interface CartQtyInputProps {
   item: CartItem;
-  updateCartQty: (productId: string, quantity: number) => void;
-  removeFromCart: (productId: string) => void;
+  updateCartQty: (productId: string, quantity: number, size?: string) => void;
+  removeFromCart: (productId: string, size?: string) => void;
 }
 
 const CartQtyInput: React.FC<CartQtyInputProps> = ({ item, updateCartQty, removeFromCart }) => {
@@ -93,9 +94,9 @@ const CartQtyInput: React.FC<CartQtyInputProps> = ({ item, updateCartQty, remove
     if (!isNaN(parsed) && parsed > 0) {
       const rounded = Math.round(parsed * 1000) / 1000;
       setTextVal(rounded.toString());
-      updateCartQty(item.product_id, rounded);
+      updateCartQty(item.product_id, rounded, item.size);
     } else if (parsed === 0) {
-      removeFromCart(item.product_id);
+      removeFromCart(item.product_id, item.size);
     } else {
       setTextVal(item.quantity.toString());
     }
@@ -113,7 +114,7 @@ const CartQtyInput: React.FC<CartQtyInputProps> = ({ item, updateCartQty, remove
           setTextVal(raw);
           const parsed = parseFloat(raw.replace(',', '.'));
           if (!isNaN(parsed) && parsed > 0) {
-            updateCartQty(item.product_id, parsed);
+            updateCartQty(item.product_id, parsed, item.size);
           }
         }
       }}
@@ -126,7 +127,7 @@ const CartQtyInput: React.FC<CartQtyInputProps> = ({ item, updateCartQty, remove
         }
       }}
       onFocus={e => e.target.select()}
-      className="w-12 sm:w-14 px-1 py-0.5 text-center font-bold text-xs rounded-lg border border-teal-500/40 focus:border-teal-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500 shadow-xs"
+      className="w-12 sm:w-14 h-7 px-1 text-center font-bold text-xs rounded-lg border border-teal-500/40 focus:border-teal-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500 shadow-xs tabular-nums leading-normal"
       placeholder="1"
       title="كتابة الكمية (تدعم الفاصلة مثل 1.5 أو 0.25)"
     />
@@ -294,6 +295,7 @@ export const POSView: React.FC = () => {
         product_id: item.product_id,
         product_name: item.product_name,
         barcode: item.barcode,
+        size: item.size,
         quantity: item.quantity,
         unit_price: item.unit_price,
         purchase_price: item.purchase_price,
@@ -332,7 +334,7 @@ export const POSView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto p-2 sm:p-4 pb-24 text-right flex flex-col h-auto lg:h-[calc(100vh-5rem)] lg:overflow-hidden">
+    <div className={`max-w-[1480px] mx-auto p-3 sm:p-4 lg:p-5 pb-24 lg:pb-5 ${lang === 'ar' ? 'text-right' : 'text-left'} flex flex-col h-auto lg:h-[calc(100vh-4.25rem)] lg:overflow-hidden`}>
       
       {/* Mobile Tab Switcher */}
       <div className="flex lg:hidden bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl mb-2 shrink-0">
@@ -368,48 +370,53 @@ export const POSView: React.FC = () => {
         </button>
       </div>
 
-       <div className="flex-1 flex flex-col lg:flex-row gap-3 overflow-visible lg:overflow-hidden">
+       <div className="flex-1 lg:min-h-0 flex flex-col lg:flex-row gap-3 overflow-visible lg:overflow-hidden">
         {/* LEFT / CENTER: Products Catalog & Search (60%) */}
-        <div className={`flex-1 flex-col bg-transparent lg:bg-white lg:dark:bg-slate-900 rounded-3xl p-1 sm:p-4 border-none lg:border lg:border-slate-200/80 lg:dark:border-slate-800 shadow-none lg:shadow-xs overflow-visible lg:overflow-hidden ${
+        <div className={`flex-1 min-w-0 lg:min-h-0 flex-col bg-transparent lg:bg-white lg:dark:bg-slate-900 rounded-2xl p-1 sm:p-4 border-none lg:border lg:border-slate-200/80 lg:dark:border-slate-800 shadow-none lg:shadow-xs overflow-visible lg:overflow-hidden ${
           mobileTab === 'products' ? 'flex' : 'hidden lg:flex'
         }`}>
         
         {/* Search Bar + Barcode Scanner Trigger */}
-        <div className="flex gap-2 mb-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-3" />
+        <div className="flex gap-2 mb-3 shrink-0">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               placeholder={lang === 'ar' ? 'ابحث عن سلعة بالاسم أو الرمز...' : 'Rechercher un produit...'}
-              className="w-full ps-9 pe-3 py-2.5 rounded-2xl bg-white dark:bg-slate-800 text-xs focus:ring-2 focus:ring-teal-500 outline-hidden border border-slate-200/60 dark:border-slate-700 shadow-xs font-medium"
+              className="w-full h-10 ps-9 pe-8 rounded-2xl bg-white dark:bg-slate-800 text-xs leading-normal focus:ring-2 focus:ring-teal-500 outline-hidden border border-slate-200/80 dark:border-slate-700 shadow-xs font-medium"
             />
             {searchQuery && (
-              <button onClick={() => setSearchQuery('')} className="absolute end-3 top-3 text-slate-400">
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute end-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
           {/* Quick Hardware Barcode Enter */}
-          <form onSubmit={handleBarcodeSubmit} className="hidden sm:flex">
+          <form onSubmit={handleBarcodeSubmit} className="hidden sm:flex shrink-0">
             <input
               type="text"
               value={barcodeInput}
               onChange={e => setBarcodeInput(e.target.value)}
               placeholder={lang === 'ar' ? 'الباركود...' : 'Code-barres...'}
-              className="w-32 px-3 py-2.5 rounded-2xl bg-white dark:bg-slate-800 text-xs font-mono border border-slate-200/60 dark:border-slate-700 shadow-xs outline-hidden"
+              className="w-28 xl:w-32 h-10 px-3 rounded-2xl bg-white dark:bg-slate-800 text-xs leading-normal font-mono border border-slate-200/80 dark:border-slate-700 shadow-xs outline-hidden focus:ring-2 focus:ring-teal-500"
             />
           </form>
 
           {/* Camera Scanner Button */}
           <button
+            type="button"
             onClick={() => {
               setBarcodeScanTarget('pos');
               setIsBarcodeScannerOpen(true);
             }}
-            className="p-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer"
+            className="w-10 h-10 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer"
             title={lang === 'ar' ? 'فتح كاميرا مسح الباركود' : 'Ouvrir la caméra pour scanner'}
           >
             <Barcode className="w-5 h-5" />
@@ -417,30 +424,30 @@ export const POSView: React.FC = () => {
         </div>
 
         {/* Category Selector Dropdown */}
-        <div className="relative mb-3 text-xs shrink-0 select-none">
-          <div className="absolute start-3 top-2.5 text-slate-500 pointer-events-none flex items-center gap-1.5 font-bold">
+        <div className="mb-3 shrink-0 select-none flex items-center gap-2 px-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-xs">
+          <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 text-xs font-bold shrink-0">
             <Tag className="w-4 h-4 text-teal-600" />
             <span>{lang === 'ar' ? 'عرض فئة:' : 'Catégorie :'}</span>
           </div>
-          <select
-            value={selectedCategoryId}
-            onChange={e => setSelectedCategoryId(e.target.value)}
-            className="w-full ps-24 pe-10 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700 shadow-xs font-bold text-slate-800 dark:text-white outline-hidden focus:ring-2 focus:ring-teal-500 appearance-none cursor-pointer text-right"
-          >
-            <option value="all">{lang === 'ar' ? `جميع السلع والمنتجات (${products.length})` : `Tous les produits (${products.length})`}</option>
-            {categories.map(cat => (
-              <option key={cat.id} value={cat.id}>
-                {cat.icon || '🏷️'} {cat.name}
-              </option>
-            ))}
-          </select>
-          <div className="absolute end-3.5 top-3 text-slate-400 pointer-events-none">
-            <ChevronDown className="w-4 h-4" />
+          <div className="relative flex-1 min-w-0 flex items-center">
+            <select
+              value={selectedCategoryId}
+              onChange={e => setSelectedCategoryId(e.target.value)}
+              className={`w-full h-10 pe-6 bg-transparent text-xs leading-normal font-bold text-slate-800 dark:text-white outline-hidden appearance-none cursor-pointer ${lang === 'ar' ? 'text-right' : 'text-left'}`}
+            >
+              <option value="all" className="bg-white dark:bg-slate-900">{lang === 'ar' ? `جميع السلع والمنتجات (${products.length})` : `Tous les produits (${products.length})`}</option>
+              {categories.map(cat => (
+                <option key={cat.id} value={cat.id} className="bg-white dark:bg-slate-900">
+                  {cat.icon || '🏷️'} {cat.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-4 h-4 text-slate-400 pointer-events-none absolute end-0" />
           </div>
         </div>
 
         {/* Products Grid */}
-        <div className="flex-1 overflow-visible lg:overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 pe-1 content-start">
+        <div className="flex-1 overflow-visible lg:overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 auto-rows-max gap-2.5 sm:gap-3 pe-1 pb-2">
           {filteredProducts.length === 0 ? (
             <div className="col-span-full flex flex-col items-center justify-center p-12 text-slate-400 text-xs">
               <Tag className="w-8 h-8 text-slate-300 mb-2" />
@@ -453,16 +460,17 @@ export const POSView: React.FC = () => {
                 <div
                   key={product.id}
                   onClick={() => {
-                    playBeep();
+                    if (isOutOfStock) return;
+                    if (!product.sizes || product.sizes.length === 0) playBeep();
                     addToCart(product);
                   }}
-                  className={`p-2.5 rounded-2xl border text-right transition flex flex-col justify-between group active:scale-95 cursor-pointer relative overflow-hidden min-h-[190px] ${
+                  className={`p-2.5 sm:p-3 rounded-2xl border ${lang === 'ar' ? 'text-right' : 'text-left'} transition flex flex-col justify-between gap-2.5 group relative ${
                     isOutOfStock
-                      ? 'border-rose-200 bg-rose-50/40 dark:bg-rose-950/20 opacity-80 cursor-not-allowed'
-                      : 'border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs hover:border-teal-400 hover:shadow-md'
+                      ? 'border-rose-200/80 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20 opacity-75 cursor-not-allowed'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-teal-500 hover:shadow-sm active:scale-[0.98] cursor-pointer'
                   }`}
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-2 min-w-0">
                     {/* Image on Top - Click to Zoom */}
                     <div
                       className="relative rounded-xl overflow-hidden cursor-zoom-in group/img bg-slate-100 dark:bg-slate-800"
@@ -476,31 +484,53 @@ export const POSView: React.FC = () => {
                         productId={product.id}
                         productName={product.name}
                         initialImageUrl={product.image_url}
-                        className="w-full h-24 object-cover border border-slate-100 dark:border-slate-800 transition duration-200 group-hover/img:scale-105 shadow-xs"
+                        className="w-full h-20 sm:h-24 object-cover border border-slate-100 dark:border-slate-800 transition duration-200 group-hover/img:scale-105 shadow-xs"
                       />
                       <div className="absolute top-1.5 start-1.5 p-1 rounded-lg bg-black/50 text-white opacity-0 group-hover/img:opacity-100 transition shadow-xs">
                         <Maximize2 className="w-3 h-3" />
                       </div>
                     </div>
 
-                    {/* Product Name & Barcode */}
-                    <div className="text-right">
-                      <div className="font-bold text-xs text-slate-900 dark:text-white line-clamp-2 leading-tight">
+                    {/* Product Name, Sizes & Barcode */}
+                    <div className={`min-w-0 ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+                      <div className="font-bold text-xs text-slate-900 dark:text-white line-clamp-2 leading-snug">
                         {product.name}
                       </div>
-                      <div className="text-[9px] text-slate-400 font-mono mt-0.5">
-                        {product.barcode}
-                      </div>
+                      {product.sizes && product.sizes.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {product.sizes.slice(0, 4).map(sz => (
+                            <span
+                              key={sz.size}
+                              className={`text-[9.5px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                                sz.stock <= 0
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                  : 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
+                              }`}
+                            >
+                              {sz.size}:{sz.stock}
+                            </span>
+                          ))}
+                          {product.sizes.length > 4 && (
+                            <span className="text-[9.5px] px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold">
+                              +{product.sizes.length - 4}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5 truncate">
+                          {product.barcode}
+                        </div>
+                      )}
                     </div>
                   </div>
 
                   {/* Pricing and Stock info + Add to cart plus button */}
-                  <div className="mt-2.5 pt-2 border-t border-slate-100/60 dark:border-slate-800/60 flex items-center justify-between gap-1.5">
+                  <div className="pt-2 border-t border-slate-100/80 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
                     <div className="flex-1 min-w-0">
-                      <div className="font-extrabold text-xs sm:text-sm text-teal-600 dark:text-teal-400 truncate">
+                      <div className="font-extrabold text-xs sm:text-sm text-teal-600 dark:text-teal-400 tabular-nums leading-tight truncate">
                         {formatCurrency(product.sale_price)}
                       </div>
-                      <span className={`inline-block text-[9px] px-1.5 py-0.2 rounded font-semibold ${
+                      <span className={`inline-block mt-0.5 text-[10px] px-1.5 py-0.5 rounded font-semibold whitespace-nowrap ${
                         product.current_stock <= product.min_stock
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                           : 'text-slate-400'
@@ -514,12 +544,13 @@ export const POSView: React.FC = () => {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        playBeep();
+                        if (isOutOfStock) return;
+                        if (!product.sizes || product.sizes.length === 0) playBeep();
                         addToCart(product);
                       }}
                       disabled={isOutOfStock}
                       title={lang === 'ar' ? 'إضافة إلى السلة' : 'Ajouter au panier'}
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center transition shadow-xs active:scale-90 cursor-pointer shrink-0 ${
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center transition shadow-xs active:scale-90 cursor-pointer shrink-0 ${
                         isOutOfStock
                           ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                           : 'bg-teal-600 hover:bg-teal-700 text-white shadow-teal-600/30 hover:scale-105'
@@ -550,11 +581,11 @@ export const POSView: React.FC = () => {
                   : 'hover:bg-slate-50 active:scale-95'
               }`}
             >
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4 ltr:rotate-180" />
               <span>{lang === 'ar' ? 'الصفحة السابقة' : 'Page précédente'}</span>
             </button>
 
-            <div className="flex items-center gap-1 font-bold text-slate-600 dark:text-slate-400">
+            <div className="flex items-center gap-1 font-bold text-slate-600 dark:text-slate-400 tabular-nums">
               <span>{lang === 'ar' ? 'صفحة' : 'Page'}</span>
               <span className="text-teal-600 dark:text-teal-400 font-extrabold">{currentPage}</span>
               <span>{lang === 'ar' ? 'من' : 'sur'}</span>
@@ -575,7 +606,7 @@ export const POSView: React.FC = () => {
               }`}
             >
               <span>{lang === 'ar' ? 'الصفحة التالية' : 'Page suivante'}</span>
-              <ChevronLeft className="w-4 h-4" />
+              <ChevronLeft className="w-4 h-4 ltr:rotate-180" />
             </button>
           </div>
         )}
@@ -583,7 +614,7 @@ export const POSView: React.FC = () => {
       </div>
 
       {/* RIGHT: Active Cart, Customer & Total (40%) */}
-      <div className={`w-full lg:w-96 flex-col bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-sm shrink-0 ${
+      <div className={`w-full lg:w-80 xl:w-96 flex-col bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs shrink-0 ${
         mobileTab === 'cart' ? 'flex' : 'hidden lg:flex'
       }`}>
         
@@ -632,12 +663,17 @@ export const POSView: React.FC = () => {
           ) : (
             cart.map(item => (
               <div
-                key={item.product_id}
+                key={getCartLineKey(item.product_id, item.size)}
                 className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 text-xs flex items-center justify-between gap-2"
               >
                 <div className="flex-1 min-w-0 space-y-1">
-                  <div className="font-bold text-slate-900 dark:text-white truncate">
-                    {item.product_name}
+                  <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
+                    <span className="truncate">{item.product_name}</span>
+                    {item.size && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 font-black text-[10px] shrink-0">
+                        {item.size}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <CartPriceInput item={item} updateCartPrice={updateCartPrice} />
@@ -651,7 +687,7 @@ export const POSView: React.FC = () => {
                 <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-0.5 shadow-xs">
                   <button
                     type="button"
-                    onClick={() => updateCartQty(item.product_id, Math.max(0, Math.round((item.quantity - 1) * 1000) / 1000))}
+                    onClick={() => updateCartQty(item.product_id, Math.max(0, Math.round((item.quantity - 1) * 1000) / 1000), item.size)}
                     className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-600 dark:text-slate-300 transition cursor-pointer"
                     title={lang === 'ar' ? 'إنقاص الكمية' : 'Diminuer la quantité'}
                   >
@@ -666,7 +702,7 @@ export const POSView: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => updateCartQty(item.product_id, Math.round((item.quantity + 1) * 1000) / 1000)}
+                    onClick={() => updateCartQty(item.product_id, Math.round((item.quantity + 1) * 1000) / 1000, item.size)}
                     className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-600 dark:text-slate-300 transition cursor-pointer"
                     title={lang === 'ar' ? 'زيادة الكمية' : 'Augmenter la quantité'}
                   >
@@ -675,7 +711,7 @@ export const POSView: React.FC = () => {
                 </div>
 
                 <button
-                  onClick={() => removeFromCart(item.product_id)}
+                  onClick={() => removeFromCart(item.product_id, item.size)}
                   className="p-1 text-slate-400 hover:text-rose-500 rounded-lg"
                 >
                   <X className="w-4 h-4" />
@@ -697,7 +733,7 @@ export const POSView: React.FC = () => {
               value={cartDiscount || ''}
               onChange={e => setCartDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0"
-              className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-left font-bold text-xs bg-slate-50 dark:bg-slate-800 text-emerald-600"
+              className="w-20 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-left font-bold text-xs leading-normal tabular-nums bg-slate-50 dark:bg-slate-800 text-emerald-600"
             />
           </div>
 
@@ -731,7 +767,7 @@ export const POSView: React.FC = () => {
             }`}
           >
             <span>{lang === 'ar' ? 'أداء وإنهاء الفاتورة' : 'Payer et finaliser'}</span>
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
           </button>
         </div>
 
@@ -749,7 +785,7 @@ export const POSView: React.FC = () => {
           }}
           className="fixed inset-0 z-50 flex items-center justify-center tajer-modal-backdrop p-4 animate-in fade-in duration-150"
         >
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 text-right animate-in zoom-in-95">
+          <div className={`w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 ${lang === 'ar' ? 'text-right' : 'text-left'} animate-in zoom-in-95`}>
             <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800 mb-3">
               <h3 className="font-bold text-sm text-slate-900 dark:text-white">
                 {lang === 'ar' ? 'تحديد العميل للعملية' : 'Sélectionner le client pour la vente'}
@@ -781,8 +817,8 @@ export const POSView: React.FC = () => {
                     setCartCustomer(c);
                     setCustomerModalOpen(false);
                   }}
-                  className={`w-full p-2.5 rounded-xl border text-right text-xs transition flex items-center justify-between ${
-                    cartCustomer?.id === c.id ? 'bg-teal-50 border-teal-500 text-teal-800 font-bold' : 'border-slate-200 hover:bg-slate-50'
+                  className={`w-full p-2.5 rounded-xl border ${lang === 'ar' ? 'text-right' : 'text-left'} text-xs transition flex items-center justify-between ${
+                    cartCustomer?.id === c.id ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-500 text-teal-800 dark:text-teal-200 font-bold' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
                   <div>
@@ -1048,10 +1084,14 @@ export const POSView: React.FC = () => {
         product={selectedImageProduct}
         lang={lang}
         formatCurrency={formatCurrency}
-        onAddToCart={(p) => {
-          playBeep();
-          addToCart(p);
-        }}
+        onAddToCart={
+          selectedImageProduct && selectedImageProduct.current_stock > 0
+            ? (p) => {
+                playBeep();
+                addToCart(p);
+              }
+            : undefined
+        }
       />
 
     </div>

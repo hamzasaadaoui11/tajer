@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
+import { syncEngine } from '../../services/sync';
 import { Category } from '../../types';
 import { thermalPrinterService } from '../../services/thermalPrinter';
 import { ThermalPrinterGuideModal } from '../common/ThermalPrinterGuideModal';
@@ -148,9 +149,7 @@ export const SettingsView: React.FC = () => {
   const [receiptFooter, setReceiptFooter] = useState(business.receiptFooter || '');
   const [a4Footer, setA4Footer] = useState(business.a4Footer || '');
   const [logo, setLogo] = useState(business.logo || '');
-  const [logoSize, setLogoSize] = useState<number>(
-    business.logoSize || (typeof window !== 'undefined' ? Number(localStorage.getItem('tajer_logo_size') || 85) : 85)
-  );
+  const [logoSize, setLogoSize] = useState<number>(business.logoSize || 85);
   const [logoSizeSaving, setLogoSizeSaving] = useState(false);
   const [stamp, setStamp] = useState(business.stamp === 'DISABLED' ? '' : (business.stamp || ''));
   const [stampEnabled, setStampEnabled] = useState(
@@ -452,6 +451,7 @@ export const SettingsView: React.FC = () => {
     db.saveCategory(newCategory);
     setNewCatName('');
     refreshData();
+    syncEngine.saveCategoryEverywhere(newCategory).catch(() => {});
     alert(lang === 'ar' ? 'تمت إضافة الفئة بنجاح!' : 'Catégorie ajoutée avec succès !');
   };
 
@@ -464,6 +464,7 @@ export const SettingsView: React.FC = () => {
     if (window.confirm(confirmMessage)) {
       db.deleteCategory(catId);
       refreshData();
+      syncEngine.deleteCategoryEverywhere(catId, business.id).catch(() => {});
     }
   };
 
@@ -596,7 +597,7 @@ export const SettingsView: React.FC = () => {
     <div className={`max-w-7xl mx-auto p-3 sm:p-6 pb-24 ${lang === 'ar' ? 'text-right' : 'text-left'} space-y-6`}>
       
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div className="flex items-center justify-between w-full sm:w-auto">
           <div>
             <h2 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
@@ -692,7 +693,7 @@ export const SettingsView: React.FC = () => {
 
       {/* Tab: Store Settings */}
       {activeTab === 'store' && (
-        <form onSubmit={handleSaveStore} className={`bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-6 max-w-2xl ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+        <form onSubmit={handleSaveStore} className={`bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-6 max-w-2xl ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
           <div>
             <h3 className="font-bold text-sm text-slate-900 dark:text-white pb-1.5">
               {lang === 'ar' ? 'المعلومات التجارية والمالية للمحل' : 'Informations commerciales et financières'}
@@ -2029,14 +2030,14 @@ export const SettingsView: React.FC = () => {
                 <div className="flex justify-between items-center py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                   <span className="text-slate-500 font-medium">{lang === 'ar' ? 'حالة السحابة:' : 'Statut Cloud :'}</span>
                   <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                     {lang === 'ar' ? 'متصل ومحمي' : 'Connecté & Sécurisé'}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="bg-gradient-to-br from-teal-500/10 via-teal-500/5 to-transparent rounded-3xl p-6 border border-teal-200/50 dark:border-teal-900/30 text-xs space-y-3">
+            <div className="bg-teal-50/60 dark:bg-teal-950/20 rounded-2xl p-6 border border-teal-200/60 dark:border-teal-900/30 text-xs space-y-3">
               <h4 className="font-bold text-teal-900 dark:text-teal-200 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-teal-600" />
                 <span>{lang === 'ar' ? 'حماية وأمان الحساب' : 'Sécurité de votre compte'}</span>

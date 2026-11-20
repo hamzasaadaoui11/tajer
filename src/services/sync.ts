@@ -1,7 +1,12 @@
 import { getSupabase, isSupabaseConfigured } from './supabase';
 import { db } from './db';
 import { imageService } from './imageService';
-import { Product, Customer, Supplier, Sale, Business } from '../types';
+import { Product, Customer, Supplier, Sale, Business, Category, CashClosing } from '../types';
+import {
+  encodeSizesToDescription,
+  decodeSizesFromDescription,
+  sumSizesStock,
+} from '../utils/productSizes';
 
 export interface SyncResult {
   success: boolean;
@@ -13,6 +18,9 @@ class SyncEngine {
   private currentSyncPromise: Promise<SyncResult> | null = null;
   private queuedSyncPromise: Promise<SyncResult> | null = null;
   private syncListeners: Set<(result: SyncResult) => void> = new Set();
+  private demoCleanedTenants: Set<string> = new Set();
+  private suppCleanedTenants: Set<string> = new Set();
+  private lastSyncMap: Map<string, string> = new Map();
 
   public isSyncingNow(): boolean {
     return this.currentSyncPromise !== null;
@@ -165,55 +173,72 @@ class SyncEngine {
         }
       }
 
+      const deletedClosings = db.getDeleteQueue('cash_closings');
+      if (deletedClosings.length > 0) {
+        try {
+          const { error } = await supabase.from('cash_closings').delete().in('id', deletedClosings);
+          if (!error) {
+            db.clearDeleteQueue('cash_closings', deletedClosings);
+            processed += deletedClosings.length;
+          }
+        } catch {
+          // cash_closings table is optional
+        }
+      }
+
       // ==========================================
       // PHASE 2: PUSH CURRENT LOCAL DATA TO SERVER
       // ==========================================
 
-      // C1. Push Business Profile
-      try {
-        const bizPayload = {
-          id: init.business.id,
-          name: init.business.name,
-          activity: init.business.activity,
-          currency: init.business.currency || 'MAD',
-          phone: init.business.phone || null,
-          address: init.business.address || null,
-          city: init.business.city || null,
-          ice: init.business.ice || null,
-          if_number: init.business.ifNumber || null,
-          rc: init.business.rc || null,
-          patente: init.business.patente || null,
-          cnss: init.business.cnss || null,
-          logo: init.business.logo || null,
-          stamp: (init.business.stampEnabled === false || init.business.stamp === 'DISABLED')
-            ? 'DISABLED' 
-            : (init.business.stamp || null),
-          invoice_color: init.business.invoiceColor || '#C02626',
-          amount_in_words_enabled: init.business.amountInWordsEnabled !== false,
-          receipt_footer: init.business.receiptFooter || null,
-          a4_footer: init.business.a4Footer || null,
-          bank_info: init.business.bankInfo || null,
-          capital: init.business.capital || null,
-          email: init.business.email || null,
-          tax_enabled: init.business.taxEnabled || false,
-          default_tax_rate: init.business.defaultTaxRate ?? 20,
-          updated_at: new Date().toISOString(),
-        };
-        let { error: bizErr } = await supabase.from('businesses').upsert(bizPayload);
-        if (bizErr && (bizErr.message?.includes('amount_in_words_enabled') || bizErr.message?.includes('invoice_color'))) {
-          const fb = { ...bizPayload };
-          delete (fb as any).amount_in_words_enabled;
-          delete (fb as any).invoice_color;
-          const retry = await supabase.from('businesses').upsert(fb);
-          bizErr = retry.error;
+      // C1. Push Business Profile (guard against pushing blank uninitialized shell)
+      if (init.business.name && init.business.name.trim().length > 0) {
+        try {
+          const bizPayload = {
+            id: init.business.id,
+            name: init.business.name,
+            activity: init.business.activity,
+            currency: init.business.currency || 'MAD',
+            phone: init.business.phone || null,
+            address: init.business.address || null,
+            city: init.business.city || null,
+            ice: init.business.ice || null,
+            if_number: init.business.ifNumber || null,
+            rc: init.business.rc || null,
+            patente: init.business.patente || null,
+            cnss: init.business.cnss || null,
+            logo: init.business.logo || null,
+            logo_size: init.business.logoSize || 85,
+            stamp: (init.business.stampEnabled === false || init.business.stamp === 'DISABLED')
+              ? 'DISABLED' 
+              : (init.business.stamp || null),
+            invoice_color: init.business.invoiceColor || '#C02626',
+            amount_in_words_enabled: init.business.amountInWordsEnabled !== false,
+            receipt_footer: init.business.receiptFooter || null,
+            a4_footer: init.business.a4Footer || null,
+            bank_info: init.business.bankInfo || null,
+            capital: init.business.capital || null,
+            email: init.business.email || null,
+            tax_enabled: init.business.taxEnabled || false,
+            default_tax_rate: init.business.defaultTaxRate ?? 20,
+            updated_at: new Date().toISOString(),
+          };
+          let { error: bizErr } = await supabase.from('businesses').upsert(bizPayload);
+          if (bizErr && (bizErr.message?.includes('amount_in_words_enabled') || bizErr.message?.includes('invoice_color') || bizErr.message?.includes('logo_size'))) {
+            const fb = { ...bizPayload };
+            delete (fb as any).amount_in_words_enabled;
+            delete (fb as any).invoice_color;
+            delete (fb as any).logo_size;
+            const retry = await supabase.from('businesses').upsert(fb);
+            bizErr = retry.error;
+          }
+          if (bizErr) {
+            errors.push(`المتجر (Business): ${bizErr.message}`);
+          } else {
+            processed += 1;
+          }
+        } catch (e: any) {
+          console.warn('Sync business error:', e);
         }
-        if (bizErr) {
-          errors.push(`المتجر (Business): ${bizErr.message}`);
-        } else {
-          processed += 1;
-        }
-      } catch (e: any) {
-        console.warn('Sync business error:', e);
       }
 
       // C2. Push Branches
@@ -287,11 +312,11 @@ class SyncEngine {
           barcode: p.barcode || null,
           sku: p.sku || null,
           name: p.name,
-          description: p.description || null,
+          description: encodeSizesToDescription(p.description, p.sizes),
           purchase_price: p.purchase_price || 0,
           sale_price: p.sale_price || 0,
           wholesale_price: p.wholesale_price || null,
-          current_stock: p.current_stock || 0,
+          current_stock: p.sizes && p.sizes.length > 0 ? sumSizesStock(p.sizes) : (p.current_stock || 0),
           min_stock: p.min_stock || 0,
           unit: p.unit || 'قطعة',
           tax_rate: p.tax_rate ?? 20,
@@ -604,28 +629,72 @@ class SyncEngine {
       const syncedSMIds = new Set(db.getSyncedIds('stock_movements'));
       const unsyncedSM = localStockMovements.filter(sm => !syncedSMIds.has(sm.id));
       if (unsyncedSM.length > 0) {
-        const smPayload = unsyncedSM.slice(0, 100).map(sm => ({
-          id: sm.id,
-          business_id: sm.business_id,
-          branch_id: sm.branch_id,
-          product_id: sm.product_id,
-          product_name: sm.product_name,
-          type: sm.type,
-          quantity_before: sm.quantity_before || 0,
-          quantity_change: sm.quantity_change || 0,
-          quantity_after: sm.quantity_after || 0,
-          reference_id: sm.reference_id || null,
-          notes: sm.notes || null,
-          user_name: sm.user_name || '',
-          created_at: sm.created_at || new Date().toISOString(),
-        }));
-        const { error: smErr } = await supabase.from('stock_movements').upsert(smPayload);
-        if (smErr) {
-          errors.push(`حركات المخزون (Stock Movements): ${smErr.message}`);
-        } else {
-          processed += unsyncedSM.length;
-          db.setSyncedIds('stock_movements', Array.from(new Set([...Array.from(syncedSMIds), ...unsyncedSM.map(sm => sm.id)])));
+        const CHUNK = 100;
+        for (let i = 0; i < unsyncedSM.length; i += CHUNK) {
+          const batch = unsyncedSM.slice(i, i + CHUNK);
+          const smPayload = batch.map(sm => ({
+            id: sm.id,
+            business_id: sm.business_id,
+            branch_id: sm.branch_id,
+            product_id: sm.product_id,
+            product_name: sm.product_name,
+            type: sm.type,
+            quantity_before: sm.quantity_before || 0,
+            quantity_change: sm.quantity_change || 0,
+            quantity_after: sm.quantity_after || 0,
+            reference_id: sm.reference_id || null,
+            notes: sm.notes || null,
+            user_name: sm.user_name || '',
+            created_at: sm.created_at || new Date().toISOString(),
+          }));
+          const { error: smErr } = await supabase.from('stock_movements').upsert(smPayload);
+          if (smErr) {
+            errors.push(`حركات المخزون (Stock Movements): ${smErr.message}`);
+            break;
+          } else {
+            processed += batch.length;
+            batch.forEach(sm => syncedSMIds.add(sm.id));
+            db.setSyncedIds('stock_movements', Array.from(syncedSMIds));
+          }
         }
+      }
+
+      // C15. Push Cash Closings (optional table if present in Supabase)
+      try {
+        const localClosings = db.getCashClosings(bizId);
+        const syncedClosingIds = new Set(db.getSyncedIds('cash_closings'));
+        const unsyncedClosings = localClosings.filter(c => !syncedClosingIds.has(c.id));
+        if (unsyncedClosings.length > 0) {
+          const closingPayload = unsyncedClosings.map(c => ({
+            id: c.id,
+            business_id: c.business_id,
+            branch_id: c.branch_id,
+            closing_date: c.closing_date,
+            closed_at: c.closed_at,
+            user_name: c.user_name,
+            opening_balance: c.opening_balance || 0,
+            total_cash_sales: c.total_cash_sales || 0,
+            total_card_sales: c.total_card_sales || 0,
+            total_credit_sales: c.total_credit_sales || 0,
+            total_cash_in: c.total_cash_in || 0,
+            total_debt_recovered: c.total_debt_recovered || 0,
+            total_cash_out: c.total_cash_out || 0,
+            total_expenses: c.total_expenses || 0,
+            theoretical_balance: c.theoretical_balance || 0,
+            actual_balance: c.actual_balance || 0,
+            difference: c.difference || 0,
+            sales_count: c.sales_count || 0,
+            notes: c.notes || null,
+            created_at: c.created_at || new Date().toISOString(),
+          }));
+          const { error: ccErr } = await supabase.from('cash_closings').upsert(closingPayload);
+          if (!ccErr) {
+            processed += unsyncedClosings.length;
+            db.setSyncedIds('cash_closings', Array.from(new Set([...Array.from(syncedClosingIds), ...unsyncedClosings.map(c => c.id)])));
+          }
+        }
+      } catch {
+        // Optional cash_closings table
       }
 
       // ==========================================
@@ -782,6 +851,9 @@ class SyncEngine {
               const localIsNewer = localProd && new Date(localProd.updated_at || 0).getTime() > new Date(rp.updated_at || 0).getTime();
               const keepLocal = localProd && (hasLocalPending || localIsNewer);
 
+              const decoded = decodeSizesFromDescription(rp.description);
+              const resolvedSizes = keepLocal ? localProd.sizes : decoded.sizes;
+
               return {
                 id: rp.id,
                 business_id: rp.business_id || bizId,
@@ -790,11 +862,14 @@ class SyncEngine {
                 barcode: rp.barcode || '',
                 sku: rp.sku || '',
                 name: rp.name,
-                description: rp.description,
+                description: keepLocal ? localProd.description : rp.description,
+                sizes: resolvedSizes,
                 purchase_price: Number(rp.purchase_price || 0),
                 sale_price: Number(rp.sale_price || 0),
                 wholesale_price: rp.wholesale_price ? Number(rp.wholesale_price) : undefined,
-                current_stock: keepLocal ? localProd.current_stock : Number(rp.current_stock || 0),
+                current_stock: keepLocal
+                  ? localProd.current_stock
+                  : (resolvedSizes && resolvedSizes.length > 0 ? sumSizesStock(resolvedSizes) : Number(rp.current_stock || 0)),
                 min_stock: Number(rp.min_stock || 0),
                 unit: rp.unit || 'قطعة',
                 tax_rate: Number(rp.tax_rate ?? 20),
@@ -848,8 +923,7 @@ class SyncEngine {
 
       // 2.3 Pull Customers & Delete any removed on other devices
       try {
-        const demoCleanedKey = `tajer_demo_contacts_cleaned_${bizId}`;
-        if (!localStorage.getItem(demoCleanedKey)) {
+        if (!this.demoCleanedTenants.has(bizId)) {
           await supabase
             .from('customers')
             .delete()
@@ -859,7 +933,7 @@ class SyncEngine {
             .from('customers')
             .delete()
             .in('id', ['cust-1', 'cust-2', 'cust-3']);
-          localStorage.setItem(demoCleanedKey, 'true');
+          this.demoCleanedTenants.add(bizId);
         }
 
         const { data: remoteCustomers, error: custPullErr } = await supabase
@@ -938,8 +1012,7 @@ class SyncEngine {
 
       // 2.4 Pull Suppliers & Delete any removed on other devices
       try {
-        const suppCleanedKey = `tajer_demo_suppliers_cleaned_${bizId}`;
-        if (!localStorage.getItem(suppCleanedKey)) {
+        if (!this.suppCleanedTenants.has(bizId)) {
           await supabase
             .from('suppliers')
             .delete()
@@ -949,7 +1022,7 @@ class SyncEngine {
             .from('suppliers')
             .delete()
             .in('id', ['sup-1', 'sup-2']);
-          localStorage.setItem(suppCleanedKey, 'true');
+          this.suppCleanedTenants.add(bizId);
         }
 
         const { data: remoteSuppliers, error: suppPullErr } = await supabase
@@ -1032,15 +1105,14 @@ class SyncEngine {
       }
 
       // ==========================================
-      // PHASE D: PULL APPEND-ONLY HISTORICAL DATA (INCREMENTAL)
+      // PHASE D: PULL HISTORICAL DATA FROM SUPABASE
       // ==========================================
-      const lastSyncIso = localStorage.getItem(`tajer_last_sync_${bizId}`);
+      const lastSyncIso = this.lastSyncMap.get(bizId) || null;
+      const effectiveBizIds = Array.from(new Set([bizId, init.user?.id, db.getTenantId()].filter(id => id && id !== 'default')));
 
-      // D1. Pull Remote Sales
+      // D1. Pull Remote Sales (including edits to existing invoices)
       try {
         const localSales = db.getSales(bizId);
-        const effectiveBizIds = Array.from(new Set([bizId, init.user?.id, db.getTenantId()].filter(id => id && id !== 'default')));
-
         let salesQuery = supabase
           .from('sales')
           .select('*')
@@ -1053,47 +1125,72 @@ class SyncEngine {
         }
 
         if (localSales.length > 0 && lastSyncIso) {
-          salesQuery = salesQuery.gt('created_at', lastSyncIso).limit(50);
+          salesQuery = salesQuery.gt('created_at', lastSyncIso).limit(100);
         } else {
-          salesQuery = salesQuery.limit(200);
+          salesQuery = salesQuery.limit(500);
         }
 
         const { data: remoteSales } = await salesQuery;
 
         if (remoteSales && remoteSales.length > 0) {
-          const localIds = new Set(localSales.map(s => s.id));
+          const localMap = new Map(localSales.map(s => [s.id, s]));
+          const pendingSaleCreates = new Set(db.getPendingCreates('sales'));
           const salesTombstones = new Set(db.getTombstones('sales'));
           const salesPendingDeletes = new Set(db.getDeleteQueue('sales'));
-          const toAdd: any[] = [];
+          const toAdd: Sale[] = [];
+          const syncedIds = new Set(db.getSyncedIds('sales'));
+          let updatedExisting = false;
 
           for (const rs of remoteSales) {
-            if (!localIds.has(rs.id) && !salesTombstones.has(rs.id) && !salesPendingDeletes.has(rs.id)) {
-              toAdd.push({
-                id: rs.id,
-                business_id: rs.business_id,
-                branch_id: rs.branch_id || branchId,
-                invoice_number: rs.invoice_number,
-                customer_id: rs.customer_id,
-                customer_name: rs.customer_name || 'زبون عام',
-                items: rs.items || [],
-                subtotal: Number(rs.subtotal || 0),
-                discount: Number(rs.discount || 0),
-                tax_total: Number(rs.tax_total || 0),
-                total: Number(rs.total || 0),
-                amount_paid: Number(rs.amount_paid || 0),
-                amount_due: Number(rs.amount_due || 0),
-                payment_method: rs.payment_method || 'CASH',
-                status: rs.status || 'COMPLETED',
-                user_name: rs.user_name || 'كاشير',
-                notes: rs.notes,
-                created_at: rs.created_at || new Date().toISOString(),
-              });
+            if (salesTombstones.has(rs.id) || salesPendingDeletes.has(rs.id)) continue;
+            const mappedSale: Sale = {
+              id: rs.id,
+              business_id: rs.business_id,
+              branch_id: rs.branch_id || branchId,
+              invoice_number: rs.invoice_number,
+              customer_id: rs.customer_id,
+              customer_name: rs.customer_name || 'زبون عام',
+              items: rs.items || [],
+              subtotal: Number(rs.subtotal || 0),
+              discount: Number(rs.discount || 0),
+              tax_total: Number(rs.tax_total || 0),
+              total: Number(rs.total || 0),
+              amount_paid: Number(rs.amount_paid || 0),
+              amount_due: Number(rs.amount_due || 0),
+              payment_method: rs.payment_method || 'CASH',
+              status: rs.status || 'COMPLETED',
+              user_name: rs.user_name || 'كاشير',
+              notes: rs.notes,
+              created_at: rs.created_at || new Date().toISOString(),
+            };
+
+            const existing = localMap.get(rs.id);
+            if (!existing) {
+              toAdd.push(mappedSale);
+              syncedIds.add(rs.id);
+            } else if (!pendingSaleCreates.has(rs.id)) {
+              const changed =
+                existing.total !== mappedSale.total ||
+                existing.amount_paid !== mappedSale.amount_paid ||
+                existing.amount_due !== mappedSale.amount_due ||
+                existing.status !== mappedSale.status ||
+                existing.payment_method !== mappedSale.payment_method ||
+                existing.notes !== mappedSale.notes ||
+                (existing.items?.length || 0) !== (mappedSale.items?.length || 0);
+              if (changed) {
+                localMap.set(rs.id, mappedSale);
+                updatedExisting = true;
+                processed++;
+              }
+              syncedIds.add(rs.id);
             }
           }
-          if (toAdd.length > 0) {
-            db.set('sales', [...toAdd, ...localSales]);
+
+          if (toAdd.length > 0 || updatedExisting) {
+            db.set('sales', [...toAdd, ...Array.from(localMap.values())]);
             processed += toAdd.length;
           }
+          db.setSyncedIds('sales', Array.from(syncedIds));
         }
       } catch (e) {
         console.warn('Pull sales notice:', e);
@@ -1109,9 +1206,9 @@ class SyncEngine {
           .order('created_at', { ascending: false });
 
         if (localExp.length > 0 && lastSyncIso) {
-          expQuery = expQuery.gt('created_at', lastSyncIso).limit(50);
+          expQuery = expQuery.gt('created_at', lastSyncIso).limit(100);
         } else {
-          expQuery = expQuery.limit(100);
+          expQuery = expQuery.limit(500);
         }
 
         const { data: remoteExpenses } = await expQuery;
@@ -1120,6 +1217,7 @@ class SyncEngine {
           const localExpIds = new Set(localExp.map(e => e.id));
           const expTombstones = new Set(db.getTombstones('expenses'));
           const expPendingDeletes = new Set(db.getDeleteQueue('expenses'));
+          const syncedExp = new Set(db.getSyncedIds('expenses'));
           const toAddExp: any[] = [];
 
           for (const re of remoteExpenses) {
@@ -1137,11 +1235,13 @@ class SyncEngine {
                 created_at: re.created_at || new Date().toISOString(),
               });
             }
+            syncedExp.add(re.id);
           }
           if (toAddExp.length > 0) {
             db.set('expenses', [...toAddExp, ...localExp]);
             processed += toAddExp.length;
           }
+          db.setSyncedIds('expenses', Array.from(syncedExp));
         }
       } catch (e) {
         console.warn('Pull expenses notice:', e);
@@ -1157,15 +1257,16 @@ class SyncEngine {
           .order('created_at', { ascending: false });
 
         if (localCash.length > 0 && lastSyncIso) {
-          cashQuery = cashQuery.gt('created_at', lastSyncIso).limit(50);
+          cashQuery = cashQuery.gt('created_at', lastSyncIso).limit(100);
         } else {
-          cashQuery = cashQuery.limit(100);
+          cashQuery = cashQuery.limit(500);
         }
 
         const { data: remoteCash } = await cashQuery;
 
         if (remoteCash && remoteCash.length > 0) {
           const localCashIds = new Set(localCash.map(c => c.id));
+          const syncedCash = new Set(db.getSyncedIds('cash_transactions'));
           const toAddCash: any[] = [];
 
           for (const rc of remoteCash) {
@@ -1184,16 +1285,17 @@ class SyncEngine {
                 created_at: rc.created_at || new Date().toISOString(),
               });
             }
+            syncedCash.add(rc.id);
           }
           if (toAddCash.length > 0) {
             db.set('cash_transactions', [...toAddCash, ...localCash]);
             processed += toAddCash.length;
           }
+          db.setSyncedIds('cash_transactions', Array.from(syncedCash));
         }
       } catch (e) {
         console.warn('Pull cash notice:', e);
       }
-
 
       // D4. Pull Remote Payment Transactions
       try {
@@ -1205,15 +1307,16 @@ class SyncEngine {
           .order('created_at', { ascending: false });
 
         if (localPay.length > 0 && lastSyncIso) {
-          payQuery = payQuery.gt('created_at', lastSyncIso).limit(50);
+          payQuery = payQuery.gt('created_at', lastSyncIso).limit(100);
         } else {
-          payQuery = payQuery.limit(100);
+          payQuery = payQuery.limit(500);
         }
 
         const { data: remotePayments } = await payQuery;
 
         if (remotePayments && remotePayments.length > 0) {
           const localPayIds = new Set(localPay.map(p => p.id));
+          const syncedPay = new Set(db.getSyncedIds('payment_transactions'));
           const toAddPay: any[] = [];
 
           for (const rp of remotePayments) {
@@ -1233,18 +1336,284 @@ class SyncEngine {
                 created_at: rp.created_at || new Date().toISOString(),
               });
             }
+            syncedPay.add(rp.id);
           }
           if (toAddPay.length > 0) {
             db.set('payments', [...toAddPay, ...localPay]);
             processed += toAddPay.length;
           }
+          db.setSyncedIds('payment_transactions', Array.from(syncedPay));
         }
       } catch (e) {
         console.warn('Pull payments notice:', e);
       }
 
-      // Record successful sync time to enable delta pulling next time
-      localStorage.setItem(`tajer_last_sync_${bizId}`, new Date().toISOString());
+      // D5. Pull Remote Sale Returns
+      try {
+        const localSR = db.getSaleReturns(bizId);
+        let srQuery = supabase
+          .from('sale_returns')
+          .select('*')
+          .eq('business_id', bizId)
+          .order('created_at', { ascending: false });
+
+        if (localSR.length > 0 && lastSyncIso) {
+          srQuery = srQuery.gt('created_at', lastSyncIso).limit(100);
+        } else {
+          srQuery = srQuery.limit(500);
+        }
+
+        const { data: remoteSR } = await srQuery;
+        if (remoteSR && remoteSR.length > 0) {
+          const localSRIds = new Set(localSR.map(sr => sr.id));
+          const syncedSR = new Set(db.getSyncedIds('sale_returns'));
+          const toAddSR: any[] = [];
+
+          for (const rsr of remoteSR) {
+            if (!localSRIds.has(rsr.id)) {
+              toAddSR.push({
+                id: rsr.id,
+                business_id: rsr.business_id,
+                branch_id: rsr.branch_id || branchId,
+                sale_id: rsr.sale_id,
+                invoice_number: rsr.invoice_number,
+                customer_id: rsr.customer_id,
+                customer_name: rsr.customer_name,
+                items: rsr.items || [],
+                total_refund: Number(rsr.total_refund || 0),
+                reason: rsr.reason || '',
+                user_name: rsr.user_name || '',
+                created_at: rsr.created_at || new Date().toISOString(),
+              });
+            }
+            syncedSR.add(rsr.id);
+          }
+          if (toAddSR.length > 0) {
+            db.set('sale_returns', [...toAddSR, ...localSR]);
+            processed += toAddSR.length;
+          }
+          db.setSyncedIds('sale_returns', Array.from(syncedSR));
+        }
+      } catch (e) {
+        console.warn('Pull sale_returns notice:', e);
+      }
+
+      // D6. Pull Remote Purchases
+      try {
+        const localPurch = db.getPurchases(bizId);
+        let purchQuery = supabase
+          .from('purchases')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (effectiveBizIds.length > 1) {
+          purchQuery = purchQuery.in('business_id', effectiveBizIds);
+        } else if (effectiveBizIds.length === 1) {
+          purchQuery = purchQuery.eq('business_id', effectiveBizIds[0]);
+        }
+
+        if (localPurch.length > 0 && lastSyncIso) {
+          purchQuery = purchQuery.gt('created_at', lastSyncIso).limit(100);
+        } else {
+          purchQuery = purchQuery.limit(500);
+        }
+
+        const { data: remotePurch } = await purchQuery;
+        if (remotePurch && remotePurch.length > 0) {
+          const localPurchIds = new Set(localPurch.map(p => p.id));
+          const syncedPurch = new Set(db.getSyncedIds('purchases'));
+          const toAddPurch: any[] = [];
+
+          for (const rp of remotePurch) {
+            if (!localPurchIds.has(rp.id)) {
+              toAddPurch.push({
+                id: rp.id,
+                business_id: rp.business_id,
+                branch_id: rp.branch_id || branchId,
+                invoice_number: rp.invoice_number,
+                supplier_id: rp.supplier_id,
+                supplier_name: rp.supplier_name || 'مورد عام',
+                items: rp.items || [],
+                subtotal: Number(rp.subtotal || 0),
+                extra_fees: Number(rp.extra_fees || 0),
+                discount: Number(rp.discount || 0),
+                total: Number(rp.total || 0),
+                amount_paid: Number(rp.amount_paid || 0),
+                amount_due: Number(rp.amount_due || 0),
+                payment_method: rp.payment_method || 'CASH',
+                user_name: rp.user_name || 'مسؤول المشتريات',
+                notes: rp.notes,
+                created_at: rp.created_at || new Date().toISOString(),
+              });
+            }
+            syncedPurch.add(rp.id);
+          }
+          if (toAddPurch.length > 0) {
+            db.set('purchases', [...toAddPurch, ...localPurch]);
+            processed += toAddPurch.length;
+          }
+          db.setSyncedIds('purchases', Array.from(syncedPurch));
+        }
+      } catch (e) {
+        console.warn('Pull purchases notice:', e);
+      }
+
+      // D7. Pull Remote Purchase Returns
+      try {
+        const localPR = db.getPurchaseReturns(bizId);
+        let prQuery = supabase
+          .from('purchase_returns')
+          .select('*')
+          .eq('business_id', bizId)
+          .order('created_at', { ascending: false });
+
+        if (localPR.length > 0 && lastSyncIso) {
+          prQuery = prQuery.gt('created_at', lastSyncIso).limit(100);
+        } else {
+          prQuery = prQuery.limit(500);
+        }
+
+        const { data: remotePR } = await prQuery;
+        if (remotePR && remotePR.length > 0) {
+          const localPRIds = new Set(localPR.map(pr => pr.id));
+          const syncedPR = new Set(db.getSyncedIds('purchase_returns'));
+          const toAddPR: any[] = [];
+
+          for (const rpr of remotePR) {
+            if (!localPRIds.has(rpr.id)) {
+              toAddPR.push({
+                id: rpr.id,
+                business_id: rpr.business_id,
+                branch_id: rpr.branch_id || branchId,
+                purchase_id: rpr.purchase_id,
+                supplier_id: rpr.supplier_id,
+                supplier_name: rpr.supplier_name,
+                items: rpr.items || [],
+                total_refund: Number(rpr.total_refund || 0),
+                reason: rpr.reason || '',
+                user_name: rpr.user_name || '',
+                created_at: rpr.created_at || new Date().toISOString(),
+              });
+            }
+            syncedPR.add(rpr.id);
+          }
+          if (toAddPR.length > 0) {
+            db.set('purchase_returns', [...toAddPR, ...localPR]);
+            processed += toAddPR.length;
+          }
+          db.setSyncedIds('purchase_returns', Array.from(syncedPR));
+        }
+      } catch (e) {
+        console.warn('Pull purchase_returns notice:', e);
+      }
+
+      // D8. Pull Remote Stock Movements
+      try {
+        const localSM = db.getStockMovements(bizId);
+        let smQuery = supabase
+          .from('stock_movements')
+          .select('*')
+          .eq('business_id', bizId)
+          .order('created_at', { ascending: false });
+
+        if (localSM.length > 0 && lastSyncIso) {
+          smQuery = smQuery.gt('created_at', lastSyncIso).limit(100);
+        } else {
+          smQuery = smQuery.limit(500);
+        }
+
+        const { data: remoteSM } = await smQuery;
+        if (remoteSM && remoteSM.length > 0) {
+          const localSMIds = new Set(localSM.map(sm => sm.id));
+          const syncedSM = new Set(db.getSyncedIds('stock_movements'));
+          const toAddSM: any[] = [];
+
+          for (const rsm of remoteSM) {
+            if (!localSMIds.has(rsm.id)) {
+              toAddSM.push({
+                id: rsm.id,
+                business_id: rsm.business_id,
+                branch_id: rsm.branch_id || branchId,
+                product_id: rsm.product_id,
+                product_name: rsm.product_name,
+                type: rsm.type,
+                quantity_before: Number(rsm.quantity_before || 0),
+                quantity_change: Number(rsm.quantity_change || 0),
+                quantity_after: Number(rsm.quantity_after || 0),
+                reference_id: rsm.reference_id,
+                notes: rsm.notes,
+                user_name: rsm.user_name || '',
+                created_at: rsm.created_at || new Date().toISOString(),
+              });
+            }
+            syncedSM.add(rsm.id);
+          }
+          if (toAddSM.length > 0) {
+            db.set('stock_movements', [...toAddSM, ...localSM]);
+            processed += toAddSM.length;
+          }
+          db.setSyncedIds('stock_movements', Array.from(syncedSM));
+        }
+      } catch (e) {
+        console.warn('Pull stock_movements notice:', e);
+      }
+
+      // D9. Pull Remote Cash Closings (optional table if present in Supabase)
+      try {
+        const localCC = db.getCashClosings(bizId);
+        const { data: remoteCC, error: ccErr } = await supabase
+          .from('cash_closings')
+          .select('*')
+          .eq('business_id', bizId)
+          .order('created_at', { ascending: false })
+          .limit(200);
+
+        if (!ccErr && remoteCC && remoteCC.length > 0) {
+          const localCCIds = new Set(localCC.map(c => c.id));
+          const ccTombstones = new Set(db.getTombstones('cash_closings'));
+          const ccDeletes = new Set(db.getDeleteQueue('cash_closings'));
+          const syncedCC = new Set(db.getSyncedIds('cash_closings'));
+          const toAddCC: CashClosing[] = [];
+
+          for (const rcc of remoteCC) {
+            if (!localCCIds.has(rcc.id) && !ccTombstones.has(rcc.id) && !ccDeletes.has(rcc.id)) {
+              toAddCC.push({
+                id: rcc.id,
+                business_id: rcc.business_id,
+                branch_id: rcc.branch_id || branchId,
+                closing_date: rcc.closing_date,
+                closed_at: rcc.closed_at,
+                user_name: rcc.user_name || '',
+                opening_balance: Number(rcc.opening_balance || 0),
+                total_cash_sales: Number(rcc.total_cash_sales || 0),
+                total_card_sales: Number(rcc.total_card_sales || 0),
+                total_credit_sales: Number(rcc.total_credit_sales || 0),
+                total_cash_in: Number(rcc.total_cash_in || 0),
+                total_debt_recovered: Number(rcc.total_debt_recovered || 0),
+                total_cash_out: Number(rcc.total_cash_out || 0),
+                total_expenses: Number(rcc.total_expenses || 0),
+                theoretical_balance: Number(rcc.theoretical_balance || 0),
+                actual_balance: Number(rcc.actual_balance || 0),
+                difference: Number(rcc.difference || 0),
+                sales_count: Number(rcc.sales_count || 0),
+                notes: rcc.notes,
+                created_at: rcc.created_at || new Date().toISOString(),
+              });
+            }
+            syncedCC.add(rcc.id);
+          }
+          if (toAddCC.length > 0) {
+            db.set('cash_closings', [...toAddCC, ...localCC]);
+            processed += toAddCC.length;
+          }
+          db.setSyncedIds('cash_closings', Array.from(syncedCC));
+        }
+      } catch {
+        // Optional cash_closings table
+      }
+
+      // Record successful sync time in memory to enable delta pulling during active session
+      this.lastSyncMap.set(bizId, new Date().toISOString());
 
       // Reconcile all customer and supplier debts based on synced transactions
       db.reconcileCustomerDebts(bizId);
@@ -1409,12 +1778,11 @@ class SyncEngine {
         // Ensure business exists in Supabase to satisfy foreign keys without overwriting customized properties
         try {
           const currentBiz = db.getBusiness(product.business_id) || db.get<Business>('businesses')[0];
-          const savedCol = typeof window !== 'undefined' ? localStorage.getItem('tajer_invoice_color') : null;
           await supabase.from('businesses').upsert({
             id: product.business_id,
             name: currentBiz?.name || 'المحل التجاري',
             currency: currentBiz?.currency || 'MAD',
-            invoice_color: currentBiz?.invoiceColor || savedCol || '#C02626',
+            invoice_color: currentBiz?.invoiceColor || '#C02626',
             tax_enabled: currentBiz?.taxEnabled ?? true,
             default_tax_rate: currentBiz?.defaultTaxRate ?? 20,
             created_at: new Date().toISOString(),
@@ -1444,11 +1812,11 @@ class SyncEngine {
           barcode: product.barcode || null,
           sku: product.sku || null,
           name: product.name,
-          description: product.description || null,
+          description: encodeSizesToDescription(product.description, product.sizes),
           purchase_price: product.purchase_price || 0,
           sale_price: product.sale_price || 0,
           wholesale_price: product.wholesale_price || null,
-          current_stock: product.current_stock || 0,
+          current_stock: product.sizes && product.sizes.length > 0 ? sumSizesStock(product.sizes) : (product.current_stock || 0),
           min_stock: product.min_stock || 0,
           unit: product.unit || 'قطعة',
           tax_rate: product.tax_rate ?? 20,
@@ -1555,6 +1923,63 @@ class SyncEngine {
       }
     } else {
       db.addPendingCreate('suppliers', supplier.id);
+    }
+    return { success: true };
+  }
+
+  public async saveCategoryEverywhere(category: Category): Promise<{ success: boolean }> {
+    db.saveCategory(category);
+    const supabase = getSupabase();
+    if (supabase && isSupabaseConfigured() && navigator.onLine) {
+      try {
+        const { error } = await supabase.from('categories').upsert({
+          id: category.id,
+          business_id: category.business_id,
+          name: category.name,
+          color: category.color || '#0d9488',
+          icon: category.icon || 'tag',
+          created_at: category.created_at || new Date().toISOString(),
+        });
+        if (!error) {
+          db.addSyncedId('categories', category.id);
+          db.clearPendingCreates('categories', [category.id]);
+        } else {
+          db.addPendingCreate('categories', category.id);
+        }
+      } catch (err) {
+        console.warn('Direct save category failed:', err);
+        db.addPendingCreate('categories', category.id);
+      }
+    } else {
+      db.addPendingCreate('categories', category.id);
+    }
+    return { success: true };
+  }
+
+  public async deleteCategoryEverywhere(id: string, businessId?: string): Promise<{ success: boolean }> {
+    db.deleteCategory(id);
+    db.removePendingCreate('categories', id);
+    const supabase = getSupabase();
+    if (supabase && isSupabaseConfigured() && navigator.onLine) {
+      try {
+        const { error } = await supabase.from('categories').delete().eq('id', id);
+        if (!error) db.clearDeleteQueue('categories', [id]);
+        if (businessId) {
+          try {
+            await supabase.from('deleted_records').insert({
+              id: `del-categories-${id}-${Date.now()}`,
+              table_name: 'categories',
+              record_id: id,
+              business_id: businessId,
+              deleted_at: new Date().toISOString(),
+            });
+          } catch {
+            // Ignore if deleted_records not created
+          }
+        }
+      } catch (e) {
+        console.warn('Cloud delete category notice:', e);
+      }
     }
     return { success: true };
   }
@@ -1785,7 +2210,8 @@ class SyncEngine {
           const { error } = await supabase
             .from('products')
             .update({ 
-              current_stock: prod.current_stock, 
+              current_stock: prod.current_stock,
+              description: encodeSizesToDescription(prod.description, prod.sizes),
               updated_at: prod.updated_at || new Date().toISOString() 
             })
             .eq('id', prod.id);
@@ -1795,6 +2221,7 @@ class SyncEngine {
         }
       });
       await Promise.allSettled(productUpdates);
+      this.syncAll().catch(() => {});
     } catch (e) {
       console.warn('Sync sale and stock notice:', e);
     }
@@ -1854,10 +2281,17 @@ class SyncEngine {
           const prodTombstones = new Set(db.getTombstones('products'));
           const prodPendingDeletes = new Set(db.getDeleteQueue('products'));
 
+          const pendingCreates = new Set(db.getPendingCreates('products'));
+
           const activeRemote: Product[] = (remoteProducts as any[])
             .filter((rp: any) => rp.is_active !== false && !prodTombstones.has(rp.id) && !prodPendingDeletes.has(rp.id))
             .map((rp: any) => {
               const lp = localMap.get(rp.id);
+              const hasLocalPending = pendingCreates.has(rp.id);
+              const localIsNewer = lp && new Date(lp.updated_at || 0).getTime() > new Date(rp.updated_at || 0).getTime();
+              const keepLocal = lp && (hasLocalPending || localIsNewer);
+              const decoded = decodeSizesFromDescription(rp.description);
+              const resolvedSizes = keepLocal ? lp.sizes : decoded.sizes;
               return {
                 id: rp.id,
                 business_id: rp.business_id || bizId,
@@ -1866,18 +2300,19 @@ class SyncEngine {
                 barcode: rp.barcode || '',
                 sku: rp.sku || '',
                 name: rp.name,
-                description: rp.description,
+                description: keepLocal ? lp.description : rp.description,
+                sizes: resolvedSizes,
                 purchase_price: Number(rp.purchase_price || 0),
                 sale_price: Number(rp.sale_price || 0),
                 wholesale_price: rp.wholesale_price ? Number(rp.wholesale_price) : undefined,
-                current_stock: lp ? lp.current_stock : Number(rp.current_stock || 0),
+                current_stock: keepLocal ? lp.current_stock : (resolvedSizes && resolvedSizes.length > 0 ? sumSizesStock(resolvedSizes) : Number(rp.current_stock || 0)),
                 min_stock: Number(rp.min_stock || 0),
                 unit: rp.unit || 'قطعة',
                 tax_rate: Number(rp.tax_rate ?? 20),
                 is_active: true,
                 image_url: lp?.image_url || '',
                 created_at: rp.created_at || new Date().toISOString(),
-                updated_at: rp.updated_at || new Date().toISOString(),
+                updated_at: keepLocal ? lp.updated_at : (rp.updated_at || new Date().toISOString()),
               };
             });
 

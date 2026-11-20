@@ -43,8 +43,8 @@ export const CashView: React.FC = () => {
   const [closingModalDate, setClosingModalDate] = useState<string | undefined>(undefined);
   const [selectedClosingForReceipt, setSelectedClosingForReceipt] = useState<CashClosing | null>(null);
 
-  // Filter Date for Closings Tab
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Filter Date for Closings Tab (local calendar date YYYY-MM-DD)
+  const todayStr = new Date().toLocaleDateString('en-CA');
   const [filterClosingDate, setFilterClosingDate] = useState<string>(todayStr);
 
   const cashTransactions = useMemo(() => db.getCashTransactions(business.id, branch.id), [business.id, branch.id, dataVersion]);
@@ -62,13 +62,13 @@ export const CashView: React.FC = () => {
     return cashTransactions.slice(startIndex, startIndex + itemsPerPage);
   }, [cashTransactions, currentPageTx]);
 
-  // Aggregate in / out today
+  // Aggregate in / out today (local calendar date)
   const todayIn = cashTransactions
-    .filter(t => t.created_at.startsWith(todayStr) && t.type === 'IN')
+    .filter(t => new Date(t.created_at).toLocaleDateString('en-CA') === todayStr && t.type === 'IN')
     .reduce((sum, t) => sum + t.amount, 0);
 
   const todayOut = cashTransactions
-    .filter(t => t.created_at.startsWith(todayStr) && t.type === 'OUT')
+    .filter(t => new Date(t.created_at).toLocaleDateString('en-CA') === todayStr && t.type === 'OUT')
     .reduce((sum, t) => sum + t.amount, 0);
 
   // Find closing for the selected filter date
@@ -77,11 +77,11 @@ export const CashView: React.FC = () => {
     return cashClosings.find(c => c.closing_date === filterClosingDate) || null;
   }, [cashClosings, filterClosingDate]);
 
-  // Yesterday helper
+  // Yesterday helper (local calendar date)
   const yesterdayStr = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
-    return d.toISOString().split('T')[0];
+    return d.toLocaleDateString('en-CA');
   }, []);
 
   const formatTxDescription = (tx: CashTransaction) => {
@@ -127,6 +127,7 @@ export const CashView: React.FC = () => {
     if (window.confirm(lang === 'ar' ? 'هل أنت متأكد من حذف تقرير إغلاق الصندوق هذا؟' : 'Supprimer cette clôture de caisse ?')) {
       db.deleteCashClosing(id);
       refreshData();
+      syncEngine.syncAll().then(refreshData).catch(() => {});
     }
   };
 
@@ -134,7 +135,7 @@ export const CashView: React.FC = () => {
     <div className={`max-w-7xl mx-auto p-3 sm:p-6 pb-24 ${lang === 'ar' ? 'text-right' : 'text-left'} space-y-6`}>
       
       {/* Top Header & Actions Bar */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
         <div>
           <h1 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
             <Wallet className="w-5 h-5 text-teal-600" />
@@ -151,7 +152,7 @@ export const CashView: React.FC = () => {
             setClosingModalDate(todayStr);
             setIsClosingModalOpen(true);
           }}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-black text-xs shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer shrink-0"
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs shadow-sm shadow-teal-600/20 active:scale-95 transition cursor-pointer shrink-0"
         >
           <Lock className="w-4 h-4" />
           <span>{lang === 'ar' ? 'إغلاق الصندوق اليومي (Clôturer la Caisse)' : 'Clôturer la Caisse (Ticket Z)'}</span>
@@ -161,12 +162,12 @@ export const CashView: React.FC = () => {
       {/* Treasury Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {/* Main Cash Balance */}
-        <div className="bg-slate-900 text-white rounded-3xl p-5 shadow-sm flex flex-col justify-between">
+        <div className="bg-slate-900 text-white rounded-2xl p-5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span className="font-bold">{lang === 'ar' ? 'رصيد الصندوق الحالي (Caisse)' : 'Solde actuel de la caisse'}</span>
             <Wallet className="w-5 h-5 text-teal-400" />
           </div>
-          <div className="text-3xl font-black text-teal-300 tracking-tight my-2">
+          <div className="text-3xl font-black text-teal-300 tracking-tight tabular-nums my-2">
             {formatCurrency(currentCash)}
           </div>
           <div className="flex gap-2 mt-2">
@@ -175,7 +176,7 @@ export const CashView: React.FC = () => {
                 setCashType('IN');
                 setIsCashModalOpen(true);
               }}
-              className="flex-1 py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/10 cursor-pointer"
+              className="flex-1 py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'إيداع نقدي' : "Dépôt d'espèces"}</span>
@@ -194,12 +195,12 @@ export const CashView: React.FC = () => {
         </div>
 
         {/* Today's Cash In */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
           <div className="flex items-center justify-between text-slate-500 text-xs">
             <span className="font-bold">{lang === 'ar' ? 'المقبوضات النقدية اليوم (Entrées)' : 'Recettes du jour (Entrées)'}</span>
             <ArrowDownRight className="w-5 h-5 text-emerald-500" />
           </div>
-          <div className="text-2xl font-extrabold text-emerald-600 my-2">
+          <div className="text-2xl font-extrabold text-emerald-600 tabular-nums my-2">
             +{formatCurrency(todayIn)}
           </div>
           <span className="text-[11px] text-slate-400">
@@ -208,12 +209,12 @@ export const CashView: React.FC = () => {
         </div>
 
         {/* Today's Cash Out */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
           <div className="flex items-center justify-between text-slate-500 text-xs">
             <span className="font-bold">{lang === 'ar' ? 'المدفوعات والمصاريف اليوم (Sorties)' : 'Décaissements du jour (Sorties)'}</span>
             <ArrowUpRight className="w-5 h-5 text-rose-500" />
           </div>
-          <div className="text-2xl font-extrabold text-rose-600 my-2">
+          <div className="text-2xl font-extrabold text-rose-600 tabular-nums my-2">
             -{formatCurrency(todayOut)}
           </div>
           <span className="text-[11px] text-slate-400">
@@ -267,7 +268,7 @@ export const CashView: React.FC = () => {
             </span>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {paginatedTransactions.length === 0 ? (
                 <div className="p-8 text-center text-slate-400 text-xs">
@@ -328,14 +329,14 @@ export const CashView: React.FC = () => {
                     disabled={currentPageTx === 1}
                     className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                   >
-                    <ChevronRight className="w-4 h-4" />
+                    <ChevronRight className="w-4 h-4 ltr:rotate-180" />
                   </button>
                   <button
                     onClick={() => setCurrentPageTx(prev => Math.min(prev + 1, totalTxPages))}
                     disabled={currentPageTx === totalTxPages}
                     className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                   >
-                    <ChevronLeft className="w-4 h-4" />
+                    <ChevronLeft className="w-4 h-4 ltr:rotate-180" />
                   </button>
                 </div>
               </div>
@@ -539,7 +540,7 @@ export const CashView: React.FC = () => {
           )}
 
           {/* Full Archive Table of All Closings */}
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
             <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center">
               <h3 className="font-extrabold text-xs text-slate-900 dark:text-white flex items-center gap-2">
                 <History className="w-4 h-4 text-teal-600" />
@@ -551,7 +552,7 @@ export const CashView: React.FC = () => {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-right">
+              <table className={`w-full text-xs ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
                 <thead className="bg-slate-50 dark:bg-slate-800/50 text-[11px] text-slate-500 uppercase">
                   <tr>
                     <th className="p-3.5 font-bold">{lang === 'ar' ? 'التاريخ' : 'Date'}</th>

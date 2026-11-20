@@ -115,6 +115,11 @@ export interface Category {
   created_at: string;
 }
 
+export interface ProductSize {
+  size: string;
+  stock: number;
+}
+
 export interface Product {
   id: string;
   business_id: string;
@@ -129,6 +134,7 @@ export interface Product {
   wholesale_price?: number;
   current_stock: number;
   min_stock: number;
+  sizes?: ProductSize[];
   supplier_id?: string;
   tax_rate: number;
   description?: string;
@@ -163,6 +169,7 @@ export interface StockAdjustment {
   system_qty: number;
   counted_qty: number;
   difference: number;
+  sizes_counted?: ProductSize[];
   reason: string;
   user_name: string;
   created_at: string;
@@ -172,6 +179,7 @@ export interface SaleItem {
   product_id: string;
   product_name: string;
   barcode: string;
+  size?: string;
   quantity: number;
   unit_price: number;
   purchase_price: number; // stored at time of sale to compute exact profit
@@ -207,6 +215,7 @@ export interface Sale {
 export interface SaleReturnItem {
   product_id: string;
   product_name: string;
+  size?: string;
   quantity: number;
   unit_price: number;
   total: number;
@@ -230,6 +239,7 @@ export interface SaleReturn {
 export interface PurchaseItem {
   product_id: string;
   product_name: string;
+  size?: string;
   quantity: number;
   unit_cost: number;
   total: number;

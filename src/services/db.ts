@@ -24,22 +24,28 @@ import {
   PaymentMethod
 } from '../types';
 import { generateSeedData } from './seed';
-import { get as idbGet, set as idbSet } from 'idb-keyval';
-
-const STORAGE_KEY_PREFIX = 'tajer_db_';
+import {
+  hydrateProductSizes,
+  normalizeSizes,
+  sumSizesStock,
+  encodeSizesToDescription,
+  adjustProductSizeStock,
+} from '../utils/productSizes';
 
 class LocalDatabase {
-  private tenantId: string = localStorage.getItem('tajer_active_tenant') || 'default';
+  private tenantId: string = 'default';
   private memoryCache: Map<string, any> = new Map();
+  private deleteQueues: Map<string, string[]> = new Map();
+  private tombstones: Map<string, string[]> = new Map();
+  private syncedIds: Map<string, string[]> = new Map();
+  private pendingCreates: Map<string, string[]> = new Map();
+  private printSettingsMap: Map<string, PrintSettings> = new Map();
+  private onboardingMap: Map<string, boolean> = new Map();
   private idbListeners: Set<() => void> = new Set();
 
   constructor() {
     if (typeof window !== 'undefined') {
-      this.cleanupOversizedLocalStorage();
-      window.addEventListener('storage', () => {
-        this.clearCache();
-      });
-      this.loadFromIndexedDB();
+      this.purgeLegacyLocalStorageData();
     }
   }
 
@@ -50,81 +56,70 @@ class LocalDatabase {
     };
   }
 
-  private notifyIdbListeners(): void {
-    this.idbListeners.forEach(cb => {
-      try { cb(); } catch {}
-    });
-  }
-
   /**
-   * Instant purge of legacy heavy base64 strings in localStorage to permanently free quota and avoid iOS watchdog crash
+   * Purge any legacy localStorage/IndexedDB business caches so all store data lives strictly in Supabase + active RAM session.
    */
-  public cleanupOversizedLocalStorage(): void {
+  public purgeLegacyLocalStorageData(): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
-      const keysToClean: string[] = [];
+      const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && (k.startsWith('tajer_db_') || k.includes('products'))) {
-          keysToClean.push(k);
+        if (!k) continue;
+        if (
+          k.startsWith('tajer_db_') ||
+          k.startsWith('tajer_last_sync_') ||
+          k.startsWith('tajer_demo_') ||
+          k === 'tajer_active_tenant' ||
+          k === 'tajer_invoice_color' ||
+          k === 'tajer_logo_size' ||
+          k === 'tajer_show_stock_valuation' ||
+          k === 'tajer_remembered_email' ||
+          k === 'tajer_lang' ||
+          k === 'tajer_theme'
+        ) {
+          keysToRemove.push(k);
         }
       }
-      for (const k of keysToClean) {
-        const val = localStorage.getItem(k);
-        if (!val) continue;
-
-        // Never delete product arrays; only strip heavy base64 images to protect quota and prevent loss
-        if (k.includes('products')) {
-          if (val.includes('data:image/')) {
-            try {
-              const parsed = JSON.parse(val);
-              if (Array.isArray(parsed)) {
-                const lightweight = parsed.map(item => {
-                  if (item?.image_url && item.image_url.startsWith('data:')) {
-                    return { ...item, image_url: '' };
-                  }
-                  return item;
-                });
-                localStorage.setItem(k, JSON.stringify(lightweight));
-              }
-            } catch {}
-          }
-        } else if (val.includes('data:image/') && val.length > 500000) {
-          // Non-product cache entries (e.g. temporary thumbnails)
-          localStorage.removeItem(k);
-        }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
       }
     } catch (e) {
-      console.warn('LocalStorage quota cleanup notice:', e);
+      console.warn('Legacy localStorage purge notice:', e);
     }
+  }
+
+  public cleanupOversizedLocalStorage(): void {
+    this.purgeLegacyLocalStorageData();
   }
 
   public clearCache(): void {
     this.memoryCache.clear();
   }
 
+  public clearTenantMemory(): void {
+    this.memoryCache.clear();
+    this.deleteQueues.clear();
+    this.tombstones.clear();
+    this.syncedIds.clear();
+    this.pendingCreates.clear();
+    this.printSettingsMap.clear();
+    this.onboardingMap.clear();
+  }
+
   public setTenantId(id: string): void {
-    if (this.tenantId !== id) {
-      this.tenantId = id || 'default';
+    const next = id || 'default';
+    if (this.tenantId !== next) {
+      this.tenantId = next;
       this.clearCache();
-      localStorage.setItem('tajer_active_tenant', this.tenantId);
-      this.loadFromIndexedDB();
     }
   }
 
   public async migrateGuestDataTo(newTenantId: string, newBusinessId: string): Promise<void> {
-    if (!newTenantId || newTenantId === 'default' || typeof window === 'undefined') return;
+    if (!newTenantId || newTenantId === 'default') return;
     try {
       const guestKey = 'tajer_db_default_products';
-      let guestProds: any[] | null = null;
-      const guestRaw = localStorage.getItem(guestKey);
-      if (guestRaw) {
-        try { guestProds = JSON.parse(guestRaw); } catch {}
-      }
-      if (!guestProds || !Array.isArray(guestProds) || guestProds.length === 0) {
-        guestProds = (await idbGet<Product[]>(guestKey)) || null;
-      }
-
+      const guestProds = this.memoryCache.get(guestKey) as Product[] | undefined;
       if (Array.isArray(guestProds) && guestProds.length > 0) {
         const currentTarget = this.get<Product>('products');
         if (currentTarget.length === 0) {
@@ -136,7 +131,7 @@ class LocalDatabase {
           migrated.forEach(p => {
             this.addPendingCreate('products', p.id);
           });
-          localStorage.removeItem(guestKey);
+          this.memoryCache.delete(guestKey);
         }
       }
     } catch (e) {
@@ -145,42 +140,7 @@ class LocalDatabase {
   }
 
   public async loadFromIndexedDB(): Promise<void> {
-    if (typeof window === 'undefined') return;
-    try {
-      const key = `${this.getPrefix()}products`;
-      const idbProducts = await idbGet<Product[]>(key);
-      if (idbProducts && Array.isArray(idbProducts) && idbProducts.length > 0) {
-        const current = this.memoryCache.get(key) || [];
-        if (current.length === 0 || idbProducts.length >= current.length) {
-          this.memoryCache.set(key, idbProducts);
-
-          // Guarantee localStorage has the exact complete list in lightweight format so refresh is 100% instant
-          try {
-            const lightweight = idbProducts.map(p => ({
-              ...p,
-              image_url: (p.image_url && p.image_url.startsWith('data:')) ? '' : p.image_url
-            }));
-            localStorage.removeItem(key);
-            localStorage.setItem(key, JSON.stringify(lightweight));
-          } catch {}
-        } else {
-          // Merge photos from IndexedDB into memory cache
-          const imgMap = new Map<string, string>();
-          idbProducts.forEach((p: Product) => {
-            if (p.image_url) imgMap.set(p.id, p.image_url);
-          });
-          current.forEach((p: any) => {
-            if (!p.image_url && imgMap.has(p.id)) {
-              p.image_url = imgMap.get(p.id);
-            }
-          });
-          this.memoryCache.set(key, current);
-        }
-        this.notifyIdbListeners();
-      }
-    } catch (e) {
-      console.warn('IDB cache warming notice:', e);
-    }
+    return;
   }
 
   public getTenantId(): string {
@@ -196,120 +156,46 @@ class LocalDatabase {
     if (this.memoryCache.has(cacheKey)) {
       return this.memoryCache.get(cacheKey);
     }
-    try {
-      let data = localStorage.getItem(cacheKey);
-      if (!data && this.tenantId === 'default') {
-        data = localStorage.getItem(`tajer_db_${collection}`);
-      }
-      const parsed = data ? JSON.parse(data) : [];
-      this.memoryCache.set(cacheKey, parsed);
-
-      // If products were retrieved from localStorage, warm full images from IndexedDB asynchronously
-      if (collection === 'products' && parsed.length > 0 && typeof window !== 'undefined') {
-        this.loadFromIndexedDB();
-      }
-
-      return parsed;
-    } catch {
-      return [];
-    }
+    return [];
   }
 
   public set<T>(collection: string, data: T[]): void {
     const cacheKey = `${this.getPrefix()}${collection}`;
     this.memoryCache.set(cacheKey, data);
-
-    // 1. Asynchronously persist full data (including photos) to IndexedDB (virtually unlimited quota on mobile, gigabytes!)
-    if (typeof window !== 'undefined') {
-      try {
-        idbSet(cacheKey, data).catch(err => {
-          console.warn(`IndexedDB save notice for ${collection}:`, err);
-        });
-      } catch {}
-    }
-
-    // 2. Persist lightweight data to localStorage for instant startup without crashing mobile 5MB limit
-    try {
-      if (collection === 'products' && Array.isArray(data)) {
-        // Strip heavy base64 images from localStorage copy so mobile quota is never exceeded
-        const lightweight = (data as any[]).map(item => {
-          if (item?.image_url && item.image_url.startsWith('data:')) {
-            return { ...item, image_url: '' };
-          }
-          return item;
-        });
-        localStorage.removeItem(cacheKey);
-        localStorage.setItem(cacheKey, JSON.stringify(lightweight));
-      } else {
-        localStorage.removeItem(cacheKey);
-        localStorage.setItem(cacheKey, JSON.stringify(data));
-      }
-    } catch (e) {
-      // Safe fallback if quota exceeded
-      try {
-        if (Array.isArray(data)) {
-          const stripped = (data as any[]).map(item => item?.image_url ? { ...item, image_url: '' } : item);
-          localStorage.setItem(cacheKey, JSON.stringify(stripped));
-        }
-      } catch {}
-    }
   }
 
   // --- Deletion Queue for Syncing ---
   public addToDeleteQueue(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}deleted_${collection}`;
-      const queue: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      if (!queue.includes(id)) {
-        queue.push(id);
-        localStorage.setItem(key, JSON.stringify(queue));
-      }
-    } catch (e) {
-      console.error(`Failed to add to delete queue for ${collection}`, e);
+    const key = `${this.getPrefix()}deleted_${collection}`;
+    const queue = this.deleteQueues.get(key) || [];
+    if (!queue.includes(id)) {
+      this.deleteQueues.set(key, [...queue, id]);
     }
   }
 
   public getDeleteQueue(collection: string): string[] {
-    try {
-      const key = `${this.getPrefix()}deleted_${collection}`;
-      return JSON.parse(localStorage.getItem(key) || '[]');
-    } catch {
-      return [];
-    }
+    const key = `${this.getPrefix()}deleted_${collection}`;
+    return this.deleteQueues.get(key) || [];
   }
 
   public clearDeleteQueue(collection: string, ids: string[]): void {
-    try {
-      const key = `${this.getPrefix()}deleted_${collection}`;
-      const queue: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      const filtered = queue.filter((id: string) => !ids.includes(id));
-      localStorage.setItem(key, JSON.stringify(filtered));
-    } catch (e) {
-      console.error(`Failed to clear delete queue for ${collection}`, e);
-    }
+    const key = `${this.getPrefix()}deleted_${collection}`;
+    const queue = this.deleteQueues.get(key) || [];
+    this.deleteQueues.set(key, queue.filter(id => !ids.includes(id)));
   }
 
   // --- Tombstones for Robust Deletions ---
   public addToTombstones(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}tombstones_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      if (!list.includes(id)) {
-        list.push(id);
-        localStorage.setItem(key, JSON.stringify(list));
-      }
-    } catch (e) {
-      console.error(`Failed to add to tombstones for ${collection}`, e);
+    const key = `${this.getPrefix()}tombstones_${collection}`;
+    const list = this.tombstones.get(key) || [];
+    if (!list.includes(id)) {
+      this.tombstones.set(key, [...list, id]);
     }
   }
 
   public getTombstones(collection: string): string[] {
-    try {
-      const key = `${this.getPrefix()}tombstones_${collection}`;
-      return JSON.parse(localStorage.getItem(key) || '[]');
-    } catch {
-      return [];
-    }
+    const key = `${this.getPrefix()}tombstones_${collection}`;
+    return this.tombstones.get(key) || [];
   }
 
   public isTombstoned(collection: string, id: string): boolean {
@@ -317,109 +203,65 @@ class LocalDatabase {
   }
 
   public removeFromTombstones(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}tombstones_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      const filtered = list.filter((i: string) => i !== id);
-      localStorage.setItem(key, JSON.stringify(filtered));
-    } catch (e) {
-      console.error(`Failed to remove from tombstones for ${collection}`, e);
-    }
+    const key = `${this.getPrefix()}tombstones_${collection}`;
+    const list = this.tombstones.get(key) || [];
+    this.tombstones.set(key, list.filter(i => i !== id));
   }
 
   public clearAllTombstones(collection: string): void {
-    try {
-      const key = `${this.getPrefix()}tombstones_${collection}`;
-      localStorage.removeItem(key);
-    } catch {}
+    const key = `${this.getPrefix()}tombstones_${collection}`;
+    this.tombstones.delete(key);
   }
 
   // --- Synced IDs for delta syncing ---
   public getSyncedIds(collection: string): string[] {
-    try {
-      const key = `${this.getPrefix()}synced_${collection}`;
-      return JSON.parse(localStorage.getItem(key) || '[]');
-    } catch {
-      return [];
-    }
+    const key = `${this.getPrefix()}synced_${collection}`;
+    return this.syncedIds.get(key) || [];
   }
 
   public addSyncedId(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}synced_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      if (!list.includes(id)) {
-        list.push(id);
-        localStorage.setItem(key, JSON.stringify(list));
-      }
-    } catch (e) {
-      console.error(`Failed to add synced ID for ${collection}`, e);
+    const key = `${this.getPrefix()}synced_${collection}`;
+    const list = this.syncedIds.get(key) || [];
+    if (!list.includes(id)) {
+      this.syncedIds.set(key, [...list, id]);
     }
   }
 
   public removeSyncedId(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}synced_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      const filtered = list.filter((i: string) => i !== id);
-      localStorage.setItem(key, JSON.stringify(filtered));
-    } catch (e) {
-      console.error(`Failed to remove synced ID for ${collection}`, e);
-    }
+    const key = `${this.getPrefix()}synced_${collection}`;
+    const list = this.syncedIds.get(key) || [];
+    this.syncedIds.set(key, list.filter(i => i !== id));
   }
 
   public setSyncedIds(collection: string, ids: string[]): void {
-    try {
-      const key = `${this.getPrefix()}synced_${collection}`;
-      localStorage.setItem(key, JSON.stringify(ids));
-    } catch (e) {
-      console.error(`Failed to set synced IDs for ${collection}`, e);
-    }
+    const key = `${this.getPrefix()}synced_${collection}`;
+    this.syncedIds.set(key, ids);
   }
 
-  // --- Pending Local Creates (items created locally while offline) ---
+  // --- Pending Local Creates (in-flight creates/updates waiting for Supabase push) ---
   public addPendingCreate(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}pending_create_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      if (!list.includes(id)) {
-        list.push(id);
-        localStorage.setItem(key, JSON.stringify(list));
-      }
-    } catch (e) {
-      console.error(`Failed to add pending create for ${collection}`, e);
+    const key = `${this.getPrefix()}pending_create_${collection}`;
+    const list = this.pendingCreates.get(key) || [];
+    if (!list.includes(id)) {
+      this.pendingCreates.set(key, [...list, id]);
     }
   }
 
   public getPendingCreates(collection: string): string[] {
-    try {
-      const key = `${this.getPrefix()}pending_create_${collection}`;
-      return JSON.parse(localStorage.getItem(key) || '[]');
-    } catch {
-      return [];
-    }
+    const key = `${this.getPrefix()}pending_create_${collection}`;
+    return this.pendingCreates.get(key) || [];
   }
 
   public removePendingCreate(collection: string, id: string): void {
-    try {
-      const key = `${this.getPrefix()}pending_create_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      const filtered = list.filter(item => item !== id);
-      localStorage.setItem(key, JSON.stringify(filtered));
-    } catch (e) {
-      console.error(`Failed to remove pending create for ${collection}`, e);
-    }
+    const key = `${this.getPrefix()}pending_create_${collection}`;
+    const list = this.pendingCreates.get(key) || [];
+    this.pendingCreates.set(key, list.filter(item => item !== id));
   }
 
   public clearPendingCreates(collection: string, ids: string[]): void {
-    try {
-      const key = `${this.getPrefix()}pending_create_${collection}`;
-      const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
-      const filtered = list.filter(id => !ids.includes(id));
-      localStorage.setItem(key, JSON.stringify(filtered));
-    } catch (e) {
-      console.error(`Failed to clear pending creates for ${collection}`, e);
-    }
+    const key = `${this.getPrefix()}pending_create_${collection}`;
+    const list = this.pendingCreates.get(key) || [];
+    this.pendingCreates.set(key, list.filter(id => !ids.includes(id)));
   }
 
   public removeProductLocally(id: string): void {
@@ -519,23 +361,7 @@ class LocalDatabase {
       if (this.get('customers').length === 0) this.set('customers', []);
       if (this.get('products').length === 0) this.set('products', []);
 
-      // Initial cash balance
-      const initialCash: CashTransaction = {
-        id: 'cash-init',
-        business_id: initialBusiness.id,
-        branch_id: initialBranch.id,
-        type: 'IN',
-        category: 'MANUAL_IN',
-        amount: 2500,
-        balance_after: 2500,
-        reference: 'SOLDE-DEPART',
-        description: 'رصيد افتتاح الصندوق (Fonds de caisse initial)',
-        user_name: initialUser.name,
-        created_at: new Date().toISOString(),
-      };
-      this.set('cash_transactions', [initialCash]);
-
-      // Default print settings
+      // Default print settings (in-memory)
       const defaultPrint: PrintSettings = {
         paperSize: '80mm',
         autoPrintOnSale: false,
@@ -545,10 +371,7 @@ class LocalDatabase {
         footerNotes: initialBusiness.receiptFooter || '',
         copies: 1,
       };
-      localStorage.setItem(`${this.getPrefix()}print_settings`, JSON.stringify(defaultPrint));
-
-      // Initial audit log
-      this.addAuditLog(initialBusiness.id, initialUser.name, 'إنشاء متجر جديد', `تم إنشاء المتجر وتجهيز البيانات الافتراضية`);
+      this.printSettingsMap.set(this.tenantId, defaultPrint);
     }
 
     // Migration for existing users: If the user name is still "حمزة" or starts with "حمزة", update it to the store's name
@@ -579,42 +402,28 @@ class LocalDatabase {
 
   // --- Print Settings ---
   public getPrintSettings(): PrintSettings {
-    try {
-      const data = localStorage.getItem(`${this.getPrefix()}print_settings`) || localStorage.getItem(`tajer_db_print_settings`);
-      return data ? JSON.parse(data) : {
-        paperSize: '80mm',
-        autoPrintOnSale: false,
-        showLogo: true,
-        showTaxId: true,
-        showBarcode: true,
-        footerNotes: '',
-        copies: 1,
-      };
-    } catch {
-      return {
-        paperSize: '80mm',
-        autoPrintOnSale: false,
-        showLogo: true,
-        showTaxId: true,
-        showBarcode: true,
-        footerNotes: '',
-        copies: 1,
-      };
-    }
+    return this.printSettingsMap.get(this.tenantId) || {
+      paperSize: '80mm',
+      autoPrintOnSale: false,
+      showLogo: true,
+      showTaxId: true,
+      showBarcode: true,
+      footerNotes: '',
+      copies: 1,
+    };
   }
 
   public savePrintSettings(settings: PrintSettings): void {
-    localStorage.setItem(`${this.getPrefix()}print_settings`, JSON.stringify(settings));
+    this.printSettingsMap.set(this.tenantId, settings);
   }
 
   // --- Onboarding Status per Tenant/User ---
   public isOnboardingComplete(): boolean {
-    const val = localStorage.getItem(`${this.getPrefix()}onboarding_done`);
-    return val === 'true';
+    return this.onboardingMap.get(this.tenantId) === true;
   }
 
   public setOnboardingComplete(completed: boolean): void {
-    localStorage.setItem(`${this.getPrefix()}onboarding_done`, completed ? 'true' : 'false');
+    this.onboardingMap.set(this.tenantId, completed);
   }
 
   // --- Businesses & Branches ---
@@ -725,78 +534,94 @@ class LocalDatabase {
 
   // --- Products ---
   public getProducts(businessId?: string, branchId?: string): Product[] {
-    const all = this.get<Product>('products');
-    if (businessId && all.length > 0) {
-      let healed = false;
-      for (const p of all) {
-        if (!p.business_id) {
-          p.business_id = businessId;
-          healed = true;
-        }
+    const raw = this.get<Product>('products');
+    let changed = false;
+    const all = raw.map(p => {
+      if (businessId && !p.business_id) {
+        p.business_id = businessId;
+        changed = true;
       }
-      if (healed) {
-        this.set('products', all);
+      const hydrated = hydrateProductSizes(p);
+      if (hydrated.sizes !== p.sizes || hydrated.current_stock !== p.current_stock) {
+        changed = true;
       }
+      return hydrated;
+    });
+    if (changed) {
+      this.set('products', all);
     }
     return all;
   }
 
   public getProductById(id: string): Product | undefined {
-    return this.get<Product>('products').find(p => p.id === id);
+    const found = this.get<Product>('products').find(p => p.id === id);
+    return found ? hydrateProductSizes(found) : undefined;
   }
 
   public getProductByBarcode(barcode: string, businessId: string): Product | undefined {
-    return this.get<Product>('products').find(p => p.business_id === businessId && (p.barcode === barcode || p.sku === barcode));
+    const found = this.get<Product>('products').find(p => p.business_id === businessId && (p.barcode === barcode || p.sku === barcode));
+    return found ? hydrateProductSizes(found) : undefined;
   }
 
   public saveProduct(product: Product, userName: string = 'النظام', silent: boolean = false): void {
     const list = this.get<Product>('products');
-    const idx = list.findIndex(p => p.id === product.id);
+    const cleanSizes = normalizeSizes(product.sizes);
+    const preparedProduct: Product = {
+      ...product,
+      sizes: cleanSizes,
+      current_stock: cleanSizes ? sumSizesStock(cleanSizes) : product.current_stock,
+      description: encodeSizesToDescription(product.description, cleanSizes) || undefined,
+    };
+
+    const idx = list.findIndex(p => p.id === preparedProduct.id);
     const isNew = idx === -1;
     const isSync = silent || userName.includes('مزامنة') || userName.includes('sync') || userName === 'مزامنة السحابة';
 
     if (isNew) {
-      list.push(product);
+      list.push(preparedProduct);
       if (!isSync) {
         this.addStockMovement({
           id: 'mov-' + Date.now(),
-          business_id: product.business_id,
-          branch_id: product.branch_id,
-          product_id: product.id,
-          product_name: product.name,
+          business_id: preparedProduct.business_id,
+          branch_id: preparedProduct.branch_id,
+          product_id: preparedProduct.id,
+          product_name: preparedProduct.name,
           type: 'INITIAL',
           quantity_before: 0,
-          quantity_change: product.current_stock,
-          quantity_after: product.current_stock,
-          notes: 'مخزون افتتاحي عند إنشاء المنتج',
+          quantity_change: preparedProduct.current_stock,
+          quantity_after: preparedProduct.current_stock,
+          notes: cleanSizes
+            ? `مخزون افتتاحي بالمقاسات: ${cleanSizes.map(s => `${s.size}:${s.stock}`).join(', ')}`
+            : 'مخزون افتتاحي عند إنشاء المنتج',
           user_name: userName,
           created_at: new Date().toISOString(),
         });
-        this.addAuditLog(product.business_id, userName, 'إضافة منتج', `إضافة منتج جديد: ${product.name} بسعر ${product.sale_price} DH`);
+        this.addAuditLog(preparedProduct.business_id, userName, 'إضافة منتج', `إضافة منتج جديد: ${preparedProduct.name} بسعر ${preparedProduct.sale_price} DH`);
+        this.addPendingCreate('products', preparedProduct.id);
       }
     } else {
       const old = list[idx];
-      if (!isSync && old.current_stock !== product.current_stock) {
+      if (!isSync && old.current_stock !== preparedProduct.current_stock) {
         this.addStockMovement({
           id: 'mov-' + Date.now(),
-          business_id: product.business_id,
-          branch_id: product.branch_id,
-          product_id: product.id,
-          product_name: product.name,
+          business_id: preparedProduct.business_id,
+          branch_id: preparedProduct.branch_id,
+          product_id: preparedProduct.id,
+          product_name: preparedProduct.name,
           type: 'ADJUSTMENT',
           quantity_before: old.current_stock,
-          quantity_change: product.current_stock - old.current_stock,
-          quantity_after: product.current_stock,
+          quantity_change: preparedProduct.current_stock - old.current_stock,
+          quantity_after: preparedProduct.current_stock,
           notes: 'تعديل يدوي للمخزون من بطاقة المنتج',
           user_name: userName,
           created_at: new Date().toISOString(),
         });
       }
       if (!isSync) {
-        this.addAuditLog(product.business_id, userName, 'تعديل منتج', `تعديل بيانات المنتج: ${product.name}`);
-        this.addPendingCreate('products', product.id);
+        this.addAuditLog(preparedProduct.business_id, userName, 'تعديل منتج', `تعديل بيانات المنتج: ${preparedProduct.name}`);
+        this.addPendingCreate('products', preparedProduct.id);
       }
-      list[idx] = { ...product, updated_at: product.updated_at || new Date().toISOString() };
+      list[idx] = { ...preparedProduct, updated_at: preparedProduct.updated_at || new Date().toISOString() };
     }
     this.set('products', list);
   }
@@ -1113,7 +938,7 @@ class LocalDatabase {
     const products = this.get<Product>('products');
     const idx = products.findIndex(p => p.id === adjustment.product_id);
     if (idx !== -1) {
-      const prod = products[idx];
+      const prod = hydrateProductSizes(products[idx]);
       const diff = adjustment.counted_qty - prod.current_stock;
       this.addStockMovement({
         id: 'mov-' + Date.now(),
@@ -1129,8 +954,16 @@ class LocalDatabase {
         user_name: adjustment.user_name,
         created_at: new Date().toISOString(),
       });
-      prod.current_stock = adjustment.counted_qty;
+      if (adjustment.sizes_counted && adjustment.sizes_counted.length > 0) {
+        const cleanSizes = normalizeSizes(adjustment.sizes_counted);
+        prod.sizes = cleanSizes;
+        prod.current_stock = cleanSizes ? sumSizesStock(cleanSizes) : adjustment.counted_qty;
+        prod.description = encodeSizesToDescription(prod.description, cleanSizes) || undefined;
+      } else {
+        prod.current_stock = adjustment.counted_qty;
+      }
       prod.updated_at = new Date().toISOString();
+      products[idx] = prod;
       this.addPendingCreate('products', prod.id);
       this.set('products', products);
 
@@ -1191,15 +1024,16 @@ class LocalDatabase {
     const products = this.get<Product>('products');
     const customers = this.get<Customer>('customers');
 
-    // 1. Process items and decrement stock
+    // 1. Process items and decrement stock (including per-size stock)
     for (const item of sale.items) {
       const pIdx = products.findIndex(p => p.id === item.product_id);
       if (pIdx !== -1) {
-        const prod = products[pIdx];
+        const prod = hydrateProductSizes(products[pIdx]);
         const oldQty = prod.current_stock;
-        const newQty = Math.round((oldQty - item.quantity) * 1000) / 1000;
-        prod.current_stock = newQty;
+        adjustProductSizeStock(prod, item.size, -item.quantity, false);
+        const newQty = prod.current_stock;
         prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
         this.addPendingCreate('products', prod.id);
 
         // Record stock movement
@@ -1208,13 +1042,13 @@ class LocalDatabase {
           business_id: sale.business_id,
           branch_id: sale.branch_id,
           product_id: prod.id,
-          product_name: prod.name,
+          product_name: item.size ? `${prod.name} (${item.size})` : prod.name,
           type: 'SALE',
           quantity_before: oldQty,
           quantity_change: -item.quantity,
           quantity_after: newQty,
           reference_id: sale.invoice_number,
-          notes: `فاتورة بيع ${sale.invoice_number}`,
+          notes: item.size ? `فاتورة بيع ${sale.invoice_number} - مقاس ${item.size}` : `فاتورة بيع ${sale.invoice_number}`,
           user_name: sale.user_name,
           created_at: new Date().toISOString(),
         });
@@ -1318,6 +1152,8 @@ class LocalDatabase {
 
     sales[sIdx] = sale;
     this.set('sales', sales);
+    this.removeSyncedId('sales', sale.id);
+    this.addPendingCreate('sales', sale.id);
 
     // Reconcile all customer debts
     this.reconcileCustomerDebts(businessId);
@@ -1355,11 +1191,12 @@ class LocalDatabase {
     for (const item of sale.items) {
       const pIdx = products.findIndex(p => p.id === item.product_id);
       if (pIdx !== -1) {
-        const prod = products[pIdx];
+        const prod = hydrateProductSizes(products[pIdx]);
         const oldQty = prod.current_stock;
-        const newQty = oldQty + item.quantity;
-        prod.current_stock = newQty;
+        adjustProductSizeStock(prod, item.size, item.quantity, false);
+        const newQty = prod.current_stock;
         prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
         this.addPendingCreate('products', prod.id);
         totalRestoredQty += item.quantity;
 
@@ -1369,13 +1206,15 @@ class LocalDatabase {
           business_id: sale.business_id || businessId,
           branch_id: effectiveBranchId,
           product_id: prod.id,
-          product_name: prod.name,
+          product_name: item.size ? `${prod.name} (${item.size})` : prod.name,
           type: 'ADJUSTMENT',
           quantity_before: oldQty,
           quantity_change: item.quantity,
           quantity_after: newQty,
           reference_id: `DEL-${sale.invoice_number}`,
-          notes: `إرجاع للمخزون إثر حذف الفاتورة ${sale.invoice_number}`,
+          notes: item.size
+            ? `إرجاع للمخزون (${item.size}) إثر حذف الفاتورة ${sale.invoice_number}`
+            : `إرجاع للمخزون إثر حذف الفاتورة ${sale.invoice_number}`,
           user_name: userName,
           created_at: new Date().toISOString(),
         });
@@ -1478,10 +1317,12 @@ class LocalDatabase {
       affectedProductIds.add(oldItem.product_id);
       const pIdx = products.findIndex(p => p.id === oldItem.product_id);
       if (pIdx !== -1) {
-        products[pIdx].current_stock += oldItem.quantity;
-        products[pIdx].updated_at = new Date().toISOString();
-        this.addPendingCreate('products', products[pIdx].id);
-        this.removeSyncedId('products', products[pIdx].id);
+        const prod = hydrateProductSizes(products[pIdx]);
+        adjustProductSizeStock(prod, oldItem.size, oldItem.quantity, false);
+        prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
+        this.addPendingCreate('products', prod.id);
+        this.removeSyncedId('products', prod.id);
       }
     }
 
@@ -1492,10 +1333,12 @@ class LocalDatabase {
       newSubtotal += newItem.total;
       const pIdx = products.findIndex(p => p.id === newItem.product_id);
       if (pIdx !== -1) {
-        products[pIdx].current_stock = Math.max(0, products[pIdx].current_stock - newItem.quantity);
-        products[pIdx].updated_at = new Date().toISOString();
-        this.addPendingCreate('products', products[pIdx].id);
-        this.removeSyncedId('products', products[pIdx].id);
+        const prod = hydrateProductSizes(products[pIdx]);
+        adjustProductSizeStock(prod, newItem.size, -newItem.quantity, true);
+        prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
+        this.addPendingCreate('products', prod.id);
+        this.removeSyncedId('products', prod.id);
       }
     }
     this.set('products', products);
@@ -1529,6 +1372,7 @@ class LocalDatabase {
       if (cIdx !== -1) {
         cashList[cIdx].amount = oldSale.amount_paid;
         cashList[cIdx].description = `مقبوضات بيع ${oldSale.invoice_number} (تعديل)`;
+        this.removeSyncedId('cash_transactions', cashList[cIdx].id);
       } else {
         const currentCash = this.getCurrentCashBalance(oldSale.business_id, effectiveBranchId);
         cashList.unshift({
@@ -1572,11 +1416,12 @@ class LocalDatabase {
     for (const item of returnData.items) {
       const pIdx = products.findIndex(p => p.id === item.product_id);
       if (pIdx !== -1) {
-        const prod = products[pIdx];
+        const prod = hydrateProductSizes(products[pIdx]);
         const oldQty = prod.current_stock;
-        const newQty = Math.round((oldQty + item.quantity) * 1000) / 1000;
-        prod.current_stock = newQty;
+        adjustProductSizeStock(prod, item.size, item.quantity, false);
+        const newQty = prod.current_stock;
         prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
         this.addPendingCreate('products', prod.id);
 
         this.addStockMovement({
@@ -1584,13 +1429,13 @@ class LocalDatabase {
           business_id: returnData.business_id,
           branch_id: returnData.branch_id,
           product_id: prod.id,
-          product_name: prod.name,
+          product_name: item.size ? `${prod.name} (${item.size})` : prod.name,
           type: 'SALE_RETURN',
           quantity_before: oldQty,
           quantity_change: item.quantity,
           quantity_after: newQty,
           reference_id: returnData.invoice_number,
-          notes: `مرتجع مبيعات ${returnData.invoice_number}: ${returnData.reason}`,
+          notes: `مرتجع مبيعات ${returnData.invoice_number}${item.size ? ` (${item.size})` : ''}: ${returnData.reason}`,
           user_name: returnData.user_name,
           created_at: new Date().toISOString(),
         });
@@ -1673,12 +1518,13 @@ class LocalDatabase {
     for (const item of purchase.items) {
       const pIdx = products.findIndex(p => p.id === item.product_id);
       if (pIdx !== -1) {
-        const prod = products[pIdx];
+        const prod = hydrateProductSizes(products[pIdx]);
         const oldQty = prod.current_stock;
-        const newQty = oldQty + item.quantity;
-        prod.current_stock = newQty;
+        adjustProductSizeStock(prod, item.size, item.quantity, false);
+        const newQty = prod.current_stock;
         prod.purchase_price = item.unit_cost; // update latest cost
         prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
         this.addPendingCreate('products', prod.id);
 
         this.addStockMovement({
@@ -1686,13 +1532,13 @@ class LocalDatabase {
           business_id: purchase.business_id,
           branch_id: purchase.branch_id,
           product_id: prod.id,
-          product_name: prod.name,
+          product_name: item.size ? `${prod.name} (${item.size})` : prod.name,
           type: 'PURCHASE',
           quantity_before: oldQty,
           quantity_change: item.quantity,
           quantity_after: newQty,
           reference_id: purchase.invoice_number,
-          notes: `شراء من ${purchase.supplier_name}`,
+          notes: `شراء من ${purchase.supplier_name}${item.size ? ` - مقاس ${item.size}` : ''}`,
           user_name: purchase.user_name,
           created_at: new Date().toISOString(),
         });
@@ -1752,11 +1598,12 @@ class LocalDatabase {
     for (const item of returnData.items) {
       const pIdx = products.findIndex(p => p.id === item.product_id);
       if (pIdx !== -1) {
-        const prod = products[pIdx];
+        const prod = hydrateProductSizes(products[pIdx]);
         const oldQty = prod.current_stock;
-        const newQty = Math.max(0, oldQty - item.quantity);
-        prod.current_stock = newQty;
+        adjustProductSizeStock(prod, item.size, -item.quantity, true);
+        const newQty = prod.current_stock;
         prod.updated_at = new Date().toISOString();
+        products[pIdx] = prod;
         this.addPendingCreate('products', prod.id);
 
         this.addStockMovement({
@@ -1764,13 +1611,13 @@ class LocalDatabase {
           business_id: returnData.business_id,
           branch_id: returnData.branch_id,
           product_id: prod.id,
-          product_name: prod.name,
+          product_name: item.size ? `${prod.name} (${item.size})` : prod.name,
           type: 'PURCHASE_RETURN',
           quantity_before: oldQty,
           quantity_change: -item.quantity,
           quantity_after: newQty,
           reference_id: returnData.purchase_id,
-          notes: `إرجاع سلع للمورد: ${returnData.reason}`,
+          notes: `إرجاع سلع للمورد${item.size ? ` (${item.size})` : ''}: ${returnData.reason}`,
           user_name: returnData.user_name,
           created_at: new Date().toISOString(),
         });
@@ -2052,6 +1899,9 @@ class LocalDatabase {
     let list = this.get<CashClosing>('cash_closings');
     list = list.filter(c => c.id !== id);
     this.set('cash_closings', list);
+    this.addToDeleteQueue('cash_closings', id);
+    this.addToTombstones('cash_closings', id);
+    this.removeSyncedId('cash_closings', id);
   }
 
   // --- Notifications ---

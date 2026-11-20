@@ -23,11 +23,12 @@ import {
   TrendingUp,
   Eye,
   EyeOff,
-  Coins
+  Coins,
+  Ruler
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
-import { Product, StockAdjustment } from '../../types';
+import { Product, ProductSize, StockAdjustment } from '../../types';
 import { generateRandomBarcode } from '../../services/barcode';
 import { formatMAD, formatUnit } from '../../i18n/locales';
 import { generateSeedData } from '../../services/seed';
@@ -36,6 +37,13 @@ import { getSupabase } from '../../services/supabase';
 import { ProductImageModal } from '../common/ProductImageModal';
 import { ProductImage } from '../common/ProductImage';
 import { imageService } from '../../services/imageService';
+import {
+  CLOTHING_SIZE_PRESETS,
+  SHOE_SIZE_PRESETS,
+  encodeSizesToDescription,
+  normalizeSizes,
+  sumSizesStock,
+} from '../../utils/productSizes';
 
 const formatCategoryName = (catName: string, lang: string) => {
   if (lang === 'ar' || !catName) return catName;
@@ -76,6 +84,12 @@ export const ProductsView: React.FC = () => {
   const [originalSize, setOriginalSize] = useState('');
   const [compressedSize, setCompressedSize] = useState('');
 
+  // Sizes (Tailles) State
+  const [hasSizes, setHasSizes] = useState(false);
+  const [productSizes, setProductSizes] = useState<ProductSize[]>([]);
+  const [sizePresetGroup, setSizePresetGroup] = useState<'clothing' | 'shoes'>('clothing');
+  const [customSizeInput, setCustomSizeInput] = useState('');
+
   // Inline Quick Add Category State
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [quickCatName, setQuickCatName] = useState('');
@@ -83,6 +97,7 @@ export const ProductsView: React.FC = () => {
   // Physical Inventory Adjustment Modal
   const [adjustModalProduct, setAdjustModalProduct] = useState<Product | null>(null);
   const [countedQty, setCountedQty] = useState('');
+  const [adjustSizes, setAdjustSizes] = useState<ProductSize[]>([]);
   const [adjustReason, setAdjustReason] = useState(lang === 'ar' ? 'جرد دوري بالمحل' : 'Inventaire périodique');
 
   // Product Delete Confirmation Modal
@@ -129,14 +144,10 @@ export const ProductsView: React.FC = () => {
   }, [products, search, selectedCat, stockFilter]);
 
   // Privacy Toggle: Mask/Unmask Stock Valuation
-  const [showValuation, setShowValuation] = useState(() => {
-    return localStorage.getItem('tajer_show_stock_valuation') !== 'false';
-  });
+  const [showValuation, setShowValuation] = useState(true);
 
   const toggleValuation = () => {
-    const next = !showValuation;
-    setShowValuation(next);
-    localStorage.setItem('tajer_show_stock_valuation', String(next));
+    setShowValuation(prev => !prev);
   };
 
   // Stock Valuation Metrics (Overall Store & Invested Capital)
@@ -236,6 +247,9 @@ export const ProductsView: React.FC = () => {
     setTaxRate((business.defaultTaxRate ?? 20).toString());
     setOriginalSize('');
     setCompressedSize('');
+    setHasSizes(false);
+    setProductSizes([]);
+    setCustomSizeInput('');
     setIsModalOpen(true);
   };
 
@@ -253,6 +267,15 @@ export const ProductsView: React.FC = () => {
     const currentImg = imageService.getImage(p.id, p.image_url);
     setImageUrl(currentImg);
     setTaxRate((p.tax_rate ?? business.defaultTaxRate ?? 20).toString());
+
+    if (Array.isArray(p.sizes) && p.sizes.length > 0) {
+      setHasSizes(true);
+      setProductSizes(p.sizes.map(s => ({ ...s })));
+    } else {
+      setHasSizes(false);
+      setProductSizes([]);
+    }
+    setCustomSizeInput('');
     
     if (currentImg && currentImg.startsWith('data:image')) {
       try {
@@ -274,6 +297,38 @@ export const ProductsView: React.FC = () => {
     }
     
     setIsModalOpen(true);
+  };
+
+  const handleAddSizeEntry = (rawLabel: string) => {
+    const label = rawLabel.trim();
+    if (!label) return;
+    setProductSizes(prev => {
+      if (prev.some(s => s.size.trim().toUpperCase() === label.toUpperCase())) {
+        return prev;
+      }
+      return [...prev, { size: label, stock: 0 }];
+    });
+    setCustomSizeInput('');
+  };
+
+  const handleToggleSizePreset = (preset: string) => {
+    setProductSizes(prev => {
+      const exists = prev.some(s => s.size.trim().toUpperCase() === preset.toUpperCase());
+      if (exists) {
+        return prev.filter(s => s.size.trim().toUpperCase() !== preset.toUpperCase());
+      }
+      return [...prev, { size: preset, stock: 0 }];
+    });
+  };
+
+  const handleSizeStockChange = (idx: number, rawVal: string) => {
+    const parsed = parseFloat(rawVal.replace(',', '.'));
+    const cleanVal = isNaN(parsed) ? 0 : Math.max(0, Math.round(parsed * 1000) / 1000);
+    setProductSizes(prev => prev.map((s, i) => (i === idx ? { ...s, stock: cleanVal } : s)));
+  };
+
+  const handleRemoveSizeEntry = (idx: number) => {
+    setProductSizes(prev => prev.filter((_, i) => i !== idx));
   };
 
   // Image Upload and Canvas-based compressor
@@ -377,6 +432,7 @@ export const ProductsView: React.FC = () => {
     db.saveCategory(newCategory);
     setCategoryId(newCategory.id);
     refreshData();
+    syncEngine.saveCategoryEverywhere(newCategory).catch(() => {});
     setShowQuickAdd(false);
     setQuickCatName('');
     alert(lang === 'ar' ? 'تمت إضافة الفئة وتعيينها للمنتج بنجاح!' : 'Catégorie ajoutée et sélectionnée avec succès !');
@@ -390,6 +446,14 @@ export const ProductsView: React.FC = () => {
       return;
     }
 
+    const normalizedSizes = hasSizes ? normalizeSizes(productSizes) : undefined;
+    if (hasSizes && (!normalizedSizes || normalizedSizes.length === 0)) {
+      alert(lang === 'ar' ? 'يرجى إضافة مقاس واحد على الأقل أو إيقاف خيار المقاسات' : 'Veuillez ajouter au moins une taille ou désactiver l\'option tailles');
+      return;
+    }
+
+    const totalStockFromSizes = normalizedSizes ? sumSizesStock(normalizedSizes) : (parseFloat(currentStock) || 0);
+
     const prodData: Product = {
       id: editingProduct ? editingProduct.id : 'prod-' + Date.now(),
       business_id: business.id,
@@ -401,8 +465,10 @@ export const ProductsView: React.FC = () => {
       unit,
       purchase_price: pCost,
       sale_price: pSale,
-      current_stock: parseFloat(currentStock) || 0,
+      current_stock: totalStockFromSizes,
       min_stock: parseFloat(minStock) || 5,
+      sizes: normalizedSizes,
+      description: encodeSizesToDescription(editingProduct?.description, normalizedSizes) || undefined,
       tax_rate: business.taxEnabled ? (parseFloat(taxRate) || 0) : 0,
       image_url: imageUrl || '',
       is_active: true,
@@ -434,7 +500,8 @@ export const ProductsView: React.FC = () => {
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustModalProduct) return;
-    const qty = parseFloat(countedQty);
+    const hasCountedSizes = adjustSizes.length > 0;
+    const qty = hasCountedSizes ? sumSizesStock(adjustSizes) : parseFloat(countedQty);
     if (isNaN(qty)) return;
 
     const adj: StockAdjustment = {
@@ -445,6 +512,7 @@ export const ProductsView: React.FC = () => {
       system_qty: adjustModalProduct.current_stock,
       counted_qty: qty,
       difference: qty - adjustModalProduct.current_stock,
+      sizes_counted: hasCountedSizes ? adjustSizes : undefined,
       reason: adjustReason,
       user_name: user.name,
       created_at: new Date().toISOString(),
@@ -453,24 +521,27 @@ export const ProductsView: React.FC = () => {
     db.applyPhysicalInventory(adj);
     setAdjustModalProduct(null);
     setCountedQty('');
+    setAdjustSizes([]);
     refreshData();
     syncEngine.syncAll().then(refreshData).catch(() => {});
   };
 
   const handleSeedDemoData = () => {
     const seed = generateSeedData(business.id, branch.id);
-    localStorage.setItem('tajer_db_categories', JSON.stringify(seed.categories));
-    localStorage.setItem('tajer_db_suppliers', JSON.stringify(seed.suppliers));
-    localStorage.setItem('tajer_db_customers', JSON.stringify(seed.customers));
-    localStorage.setItem('tajer_db_products', JSON.stringify(seed.products));
+    db.set('categories', seed.categories);
+    db.set('suppliers', seed.suppliers);
+    db.set('customers', seed.customers);
+    db.set('products', seed.products);
+    seed.products.forEach(p => db.addPendingCreate('products', p.id));
     refreshData();
+    syncEngine.syncAll().then(refreshData).catch(() => {});
   };
 
   return (
     <div className={`max-w-7xl mx-auto p-3 sm:p-6 pb-24 ${lang === 'ar' ? 'text-right' : 'text-left'} space-y-4`}>
       
       {/* Top Header & Actions */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
         <div>
           <h2 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
             <Package className="w-5 h-5 text-teal-600" />
@@ -483,7 +554,7 @@ export const ProductsView: React.FC = () => {
 
         <button
           onClick={handleOpenNew}
-          className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer"
+          className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-sm shadow-teal-600/20 active:scale-95 transition cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>{lang === 'ar' ? 'إضافة سلعة جديدة' : 'Nouveau produit'}</span>
@@ -493,7 +564,7 @@ export const ProductsView: React.FC = () => {
       {/* Stock Financial Valuation Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* 1. Stock Value at Purchase Price (Capital Investi) */}
-        <div className="bg-gradient-to-br from-emerald-500/10 via-teal-500/5 to-transparent dark:from-emerald-950/40 dark:via-teal-950/20 bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border-2 border-emerald-500/40 dark:border-emerald-500/30 shadow-xs relative overflow-hidden group">
+        <div className="bg-emerald-50/40 dark:bg-emerald-950/20 rounded-2xl p-4 sm:p-5 border border-emerald-500/35 dark:border-emerald-500/30 shadow-xs relative overflow-hidden group">
           <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-2">
             <span className="font-black flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300">
               <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -508,13 +579,13 @@ export const ProductsView: React.FC = () => {
               {showValuation ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
             </button>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 tracking-tight">
+          <div className="text-xl sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 tracking-tight tabular-nums">
             {showValuation ? formatCurrency(stockValuation.totalPurchaseValue) : '••••••••'}
           </div>
           <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-1">
             <span>{lang === 'ar' ? 'رأس المال المستثمر في السلع' : 'Capital investi en marchandises'}</span>
             {filteredStockValuation.isFiltered && showValuation && (
-              <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 px-1.5 py-0.5 rounded">
+              <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 px-1.5 py-0.5 rounded tabular-nums">
                 {lang === 'ar' ? `المعروض: ${formatCurrency(filteredStockValuation.filteredPurchaseValue)}` : `Filtré: ${formatCurrency(filteredStockValuation.filteredPurchaseValue)}`}
               </span>
             )}
@@ -522,20 +593,20 @@ export const ProductsView: React.FC = () => {
         </div>
 
         {/* 2. Stock Value at Sale Price */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs mb-2">
             <span className="font-bold flex items-center gap-1.5">
               <TrendingUp className="w-4 h-4 text-blue-600 shrink-0" />
               <span>{lang === 'ar' ? 'قيمة المخزون (سعر البيع)' : 'Valeur Stock (Prix de vente)'}</span>
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+          <div className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
             {showValuation ? formatCurrency(stockValuation.totalStockSaleValue) : '••••••••'}
           </div>
           <div className="mt-2 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-1">
             <span>{lang === 'ar' ? 'القيمة المتوقعة عند البيع' : 'Valeur marchande globale'}</span>
             {filteredStockValuation.isFiltered && showValuation && (
-              <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded">
+              <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded tabular-nums">
                 {lang === 'ar' ? `المعروض: ${formatCurrency(filteredStockValuation.filteredSaleValue)}` : `Filtré: ${formatCurrency(filteredStockValuation.filteredSaleValue)}`}
               </span>
             )}
@@ -543,17 +614,17 @@ export const ProductsView: React.FC = () => {
         </div>
 
         {/* 3. Expected Profit Margin */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs mb-2">
             <span className="font-bold flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
               <span>{lang === 'ar' ? 'الأرباح المتوقعة من المخزون' : 'Marge bénéficiaire attendue'}</span>
             </span>
-            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 tabular-nums">
               +{stockValuation.profitMargin.toFixed(1)}%
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-extrabold text-teal-600 dark:text-teal-400 tracking-tight">
+          <div className="text-xl sm:text-2xl font-extrabold text-teal-600 dark:text-teal-400 tracking-tight tabular-nums">
             {showValuation ? formatCurrency(stockValuation.expectedProfit) : '••••••••'}
           </div>
           <div className="mt-2 text-[11px] text-slate-400">
@@ -562,17 +633,17 @@ export const ProductsView: React.FC = () => {
         </div>
 
         {/* 4. Total Stock Units and Status */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs mb-2">
             <span className="font-bold flex items-center gap-1.5">
               <Package className="w-4 h-4 text-teal-600 shrink-0" />
               <span>{lang === 'ar' ? 'حجم المخزون الفعلي' : 'Unités en stock'}</span>
             </span>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
               {products.length} {lang === 'ar' ? 'صنف' : 'articles'}
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+          <div className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
             {stockValuation.totalUnits.toLocaleString()} <span className="text-xs font-bold text-slate-400">{lang === 'ar' ? 'قطعة' : 'unités'}</span>
           </div>
           <div className="mt-2 text-[11px] flex items-center gap-2">
@@ -598,7 +669,7 @@ export const ProductsView: React.FC = () => {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white dark:bg-slate-900 p-3.5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap gap-2.5 items-center">
+      <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap gap-2.5 items-center">
         
         {/* Search */}
         <div className="relative w-full sm:flex-1 sm:min-w-48">
@@ -775,6 +846,25 @@ export const ProductsView: React.FC = () => {
                             {p.barcode}
                           </span>
                         </div>
+                        {p.sizes && p.sizes.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            {p.sizes.map(sz => (
+                              <span
+                                key={sz.size}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border tabular-nums ${
+                                  sz.stock <= 0
+                                    ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                    : sz.stock <= 3
+                                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                    : 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300'
+                                }`}
+                              >
+                                <span>{sz.size}:</span>
+                                <span>{sz.stock}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -818,6 +908,7 @@ export const ProductsView: React.FC = () => {
                       onClick={() => {
                         setAdjustModalProduct(p);
                         setCountedQty(p.current_stock.toString());
+                        setAdjustSizes(p.sizes ? p.sizes.map(s => ({ ...s })) : []);
                       }}
                       className="px-3.5 py-2 rounded-xl bg-teal-50 dark:bg-teal-950/60 hover:bg-teal-100 text-teal-700 dark:text-teal-300 font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-2xs"
                     >
@@ -848,7 +939,7 @@ export const ProductsView: React.FC = () => {
           </div>
 
           {/* Desktop Table View (Shown on larger screens or when table view is selected) */}
-          <div className={`${viewMode === 'cards' ? 'hidden' : 'hidden md:block'} bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden`}>
+          <div className={`${viewMode === 'cards' ? 'hidden' : 'hidden md:block'} bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden`}>
             <div className="overflow-x-auto">
               <table className={`w-full ${lang === 'ar' ? 'text-right' : 'text-left'} text-xs`}>
                 <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 text-slate-500 font-bold">
@@ -884,6 +975,23 @@ export const ProductsView: React.FC = () => {
                             <div>
                               <div className="font-bold text-slate-900 dark:text-white">{p.name}</div>
                               <div className="text-[10px] text-slate-400 font-mono mt-0.5">{p.barcode}</div>
+                              {p.sizes && p.sizes.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                  {p.sizes.map(sz => (
+                                    <span
+                                      key={sz.size}
+                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold border tabular-nums ${
+                                        sz.stock <= 0
+                                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                          : 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300'
+                                      }`}
+                                    >
+                                      <span>{sz.size}:</span>
+                                      <span>{sz.stock}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>
@@ -919,6 +1027,7 @@ export const ProductsView: React.FC = () => {
                               onClick={() => {
                                 setAdjustModalProduct(p);
                                 setCountedQty(p.current_stock.toString());
+                                setAdjustSizes(p.sizes ? p.sizes.map(s => ({ ...s })) : []);
                               }}
                               className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-teal-600 cursor-pointer"
                               title={lang === 'ar' ? 'تسوية جرد فعلي (Inventaire physique)' : 'Inventaire physique'}
@@ -1036,7 +1145,7 @@ export const ProductsView: React.FC = () => {
           }}
           className="fixed inset-0 z-50 flex items-center justify-center tajer-modal-backdrop p-3 overflow-y-auto animate-in fade-in duration-150"
         >
-          <div className={`w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 ${lang === 'ar' ? 'text-right' : 'text-left'} animate-in zoom-in-95 my-auto`}>
+          <div className={`w-full max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 ${lang === 'ar' ? 'text-right' : 'text-left'} animate-in zoom-in-95 my-auto`}>
             
             <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <h3 className="font-bold text-sm text-slate-900 dark:text-white">
@@ -1069,10 +1178,10 @@ export const ProductsView: React.FC = () => {
                       </button>
                     </div>
                     
-                    <div className="flex-1 space-y-1.5 text-right">
+                    <div className={`flex-1 space-y-1.5 ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
                       <div className="flex items-center justify-between">
                         <div className="text-emerald-600 dark:text-emerald-400 font-extrabold text-[11px] flex items-center gap-1.5 justify-start">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse inline-block shrink-0"></span>
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block shrink-0"></span>
                           <span>{lang === 'ar' ? '✓ تم ضغط وتحسين الصورة بنجاح!' : '✓ Image optimisée avec succès !'}</span>
                         </div>
                         <button
@@ -1088,7 +1197,7 @@ export const ProductsView: React.FC = () => {
                         </button>
                       </div>
                       
-                      <div className="grid grid-cols-2 gap-2 bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-[10px] text-right">
+                      <div className={`grid grid-cols-2 gap-2 bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-[10px] ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
                         <div>
                           <span className="text-slate-400 block">{lang === 'ar' ? 'الحجم الأصلي:' : 'Taille originale :'}</span>
                           <span className="font-bold text-slate-500 dark:text-slate-500 line-through">{originalSize || 'غير متوفر'}</span>
@@ -1297,32 +1406,203 @@ export const ProductsView: React.FC = () => {
                 </div>
               )}
 
-              {/* Stock Quantities */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'ar' ? 'المخزون المتوفر الآن' : 'Stock actuel disponible'}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={currentStock}
-                    onChange={e => setCurrentStock(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                  />
+              {/* Stock Quantities & Optional Sizes (Tailles) */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Ruler className="w-4 h-4 text-teal-600 shrink-0" />
+                    <div>
+                      <div className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                        {lang === 'ar' ? 'توزيع المخزون حسب المقاس (Taille)' : 'Stock par taille (S, M, L, XL...)'}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {lang === 'ar' ? 'مثال: 30 قطعة في L و 20 قطعة في XL' : 'Ex: 30 pcs en L et 20 pcs en XL'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHasSizes(!hasSizes)}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold transition cursor-pointer shrink-0 border ${
+                      hasSizes
+                        ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-500'
+                    }`}
+                  >
+                    {hasSizes
+                      ? (lang === 'ar' ? '✓ مفعل' : '✓ Activé')
+                      : (lang === 'ar' ? '+ تفعيل المقاسات' : '+ Activer tailles')}
+                  </button>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'ar' ? 'تنبيه الحد الأدنى للمخزون' : 'Seuil alerte stock minimum'}
-                  </label>
-                  <input
-                    type="number"
-                    value={minStock}
-                    onChange={e => setMinStock(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                  />
-                </div>
+                {hasSizes ? (
+                  <div className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                    {/* Preset Tabs: Clothing vs Shoes */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        {lang === 'ar' ? 'اختر المقاسات السريعة:' : 'Tailles rapides :'}
+                      </span>
+                      <div className="inline-flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setSizePresetGroup('clothing')}
+                          className={`px-2 py-1 rounded-md cursor-pointer transition ${
+                            sizePresetGroup === 'clothing'
+                              ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-2xs'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {lang === 'ar' ? 'ملابس (S - 3XL)' : 'Vêtements'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSizePresetGroup('shoes')}
+                          className={`px-2 py-1 rounded-md cursor-pointer transition ${
+                            sizePresetGroup === 'shoes'
+                              ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-2xs'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {lang === 'ar' ? 'أحذية (36 - 45)' : 'Chaussures'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Quick Tap Size Chips */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {(sizePresetGroup === 'clothing' ? CLOTHING_SIZE_PRESETS : SHOE_SIZE_PRESETS).map(preset => {
+                        const isSelected = productSizes.some(s => s.size.trim().toUpperCase() === preset.toUpperCase());
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => handleToggleSizePreset(preset)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-teal-500'
+                            }`}
+                          >
+                            {isSelected ? `✓ ${preset}` : `+ ${preset}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Custom Size Input */}
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={customSizeInput}
+                        onChange={e => setCustomSizeInput(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddSizeEntry(customSizeInput);
+                          }
+                        }}
+                        placeholder={lang === 'ar' ? 'أو أضف مقاس خاص (مثلاً: 4 ans، Standard...)' : 'Ou taille personnalisée (ex: 4 ans, 46...)'}
+                        className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddSizeEntry(customSizeInput)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-teal-600 text-white text-xs font-bold cursor-pointer shrink-0"
+                      >
+                        {lang === 'ar' ? 'إضافة' : 'Ajouter'}
+                      </button>
+                    </div>
+
+                    {/* Added Sizes Quantity List */}
+                    {productSizes.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {productSizes.map((sz, idx) => (
+                          <div
+                            key={`${sz.size}-${idx}`}
+                            className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                          >
+                            <span className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 font-black text-xs shrink-0 min-w-[2.5rem] text-center">
+                              {sz.size}
+                            </span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={sz.stock}
+                              onChange={e => handleSizeStockChange(idx, e.target.value)}
+                              onFocus={e => e.target.select()}
+                              placeholder="0"
+                              className="w-20 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-center font-extrabold text-xs tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSizeEntry(idx)}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer shrink-0"
+                              title={lang === 'ar' ? 'حذف المقاس' : 'Supprimer'}
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-center py-2 text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
+                        {lang === 'ar' ? 'اختر مقاساً من الأعلى أو أضف مقاساً مخصصاً ثم حدد الكمية' : 'Sélectionnez ou ajoutez une taille ci-dessus'}
+                      </div>
+                    )}
+
+                    {/* Auto Total & Min Stock */}
+                    <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          {lang === 'ar' ? 'إجمالي المخزون المحسوب' : 'Stock total calculé'}
+                        </label>
+                        <div className="w-full px-3 py-2 rounded-xl border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 text-xs font-black text-teal-800 dark:text-teal-300 tabular-nums">
+                          {sumSizesStock(productSizes)} {formatUnit(unit, lang)}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          {lang === 'ar' ? 'تنبيه الحد الأدنى' : 'Seuil alerte stock min'}
+                        </label>
+                        <input
+                          type="number"
+                          value={minStock}
+                          onChange={e => setMinStock(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        {lang === 'ar' ? 'المخزون المتوفر الآن' : 'Stock actuel disponible'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={currentStock}
+                        onChange={e => setCurrentStock(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        {lang === 'ar' ? 'تنبيه الحد الأدنى للمخزون' : 'Seuil alerte stock minimum'}
+                      </label>
+                      <input
+                        type="number"
+                        value={minStock}
+                        onChange={e => setMinStock(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex gap-2 pt-2">
@@ -1370,20 +1650,54 @@ export const ProductsView: React.FC = () => {
                 <span className="font-bold">{adjustModalProduct.current_stock} {formatUnit(adjustModalProduct.unit, lang)}</span>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'ar' ? 'الكمية الحقيقية الموجودة على الرف (المعدودة) *' : 'Quantité réelle comptée en rayon *'}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  value={countedQty}
-                  onChange={e => setCountedQty(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-teal-500 text-center text-base font-extrabold"
-                  autoFocus
-                />
-              </div>
+              {adjustSizes.length > 0 ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    {lang === 'ar' ? 'الكمية الحقيقية لكل مقاس:' : 'Quantité réelle par taille :'}
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1">
+                    {adjustSizes.map((sz, idx) => (
+                      <div key={sz.size} className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <span className="font-black text-xs text-teal-700 dark:text-teal-300">{sz.size}</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={sz.stock}
+                          onChange={e => {
+                            const val = Math.max(0, parseFloat(e.target.value.replace(',', '.')) || 0);
+                            setAdjustSizes(prev => {
+                              const next = prev.map((item, i) => (i === idx ? { ...item, stock: val } : item));
+                              setCountedQty(sumSizesStock(next).toString());
+                              return next;
+                            });
+                          }}
+                          className="w-16 px-2 py-1 rounded-lg border border-teal-500 text-center text-xs font-extrabold bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-xs flex justify-between font-bold text-teal-800 dark:text-teal-300">
+                    <span>{lang === 'ar' ? 'الإجمالي المعدود:' : 'Total compté :'}</span>
+                    <span>{sumSizesStock(adjustSizes)} {formatUnit(adjustModalProduct.unit, lang)}</span>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {lang === 'ar' ? 'الكمية الحقيقية الموجودة على الرف (المعدودة) *' : 'Quantité réelle comptée en rayon *'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={countedQty}
+                    onChange={e => setCountedQty(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-teal-500 text-center text-base font-extrabold"
+                    autoFocus
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">

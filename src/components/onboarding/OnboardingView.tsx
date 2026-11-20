@@ -28,7 +28,7 @@ export const OnboardingView: React.FC = () => {
       : ''
   );
   const [phone, setPhone] = useState(business.phone || '');
-  const [city, setCity] = useState(business.city || '');
+  const [city, setCity] = useState(business.city || 'الدار البيضاء');
   const [address, setAddress] = useState(business.address || '');
   const [ice, setIce] = useState(business.ice || '');
   const [ifNumber, setIfNumber] = useState(business.ifNumber || '');
@@ -91,7 +91,7 @@ export const OnboardingView: React.FC = () => {
   return (
     <div className="max-w-2xl mx-auto p-4 sm:p-6 pb-24">
       {/* Wizard Progress Card */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 text-right">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 text-right">
         
         {/* Step Indicator */}
         <div className="flex items-center justify-between mb-8 pb-4 border-b border-slate-100 dark:border-slate-800">

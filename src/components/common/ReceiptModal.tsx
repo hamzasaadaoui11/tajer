@@ -778,7 +778,14 @@ export const ReceiptModal: React.FC = () => {
                       <tbody className="divide-y divide-slate-200 text-xs">
                         {activeSaleReceipt.items.map((item, idx) => (
                           <tr key={idx} className="hover:bg-slate-50/50">
-                            <td className={`py-3 px-4 font-bold text-slate-800 ${lang === 'ar' ? 'text-right' : 'text-left'}`}>{item.product_name}</td>
+                            <td className={`py-3 px-4 font-bold text-slate-800 ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+                              <span>{item.product_name}</span>
+                              {item.size && (
+                                <span className="ms-1.5 inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-black text-slate-700" dir="ltr">
+                                  {item.size}
+                                </span>
+                              )}
+                            </td>
                             <td className="py-3 px-4 text-center font-bold text-slate-900">{item.quantity}</td>
                             <td className={`py-3 px-4 font-mono ${lang === 'ar' ? 'text-left' : 'text-right'}`}>{formatMAD(item.unit_price, lang)}</td>
                             <td className={`py-3 px-4 font-mono font-bold text-slate-900 ${lang === 'ar' ? 'text-left' : 'text-right'}`}>{formatMAD(item.total, lang)}</td>
@@ -1021,7 +1028,7 @@ export const ReceiptModal: React.FC = () => {
                     {activeSaleReceipt.items.map((item, idx) => (
                       <tr key={idx}>
                         <td className={`py-1 font-medium leading-tight ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
-                          {item.product_name}
+                          {item.product_name}{item.size ? ` (${item.size})` : ''}
                           <div className="text-[9px] text-slate-500 font-sans">
                             {formatMAD(item.unit_price, lang)} {lang === 'ar' ? 'لقطعة' : '/pc'}
                           </div>

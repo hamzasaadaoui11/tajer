@@ -37,6 +37,7 @@ export const PurchasesView: React.FC = () => {
   const [purchaseItems, setPurchaseItems] = useState<{
     product_id: string;
     product_name: string;
+    size?: string;
     quantity: number;
     unit_cost: number;
   }[]>([]);
@@ -67,6 +68,7 @@ export const PurchasesView: React.FC = () => {
         {
           product_id: products[0].id,
           product_name: products[0].name,
+          size: products[0].sizes && products[0].sizes.length > 0 ? products[0].sizes[0].size : undefined,
           quantity: 10,
           unit_cost: products[0].purchase_price || 10,
         }
@@ -83,6 +85,7 @@ export const PurchasesView: React.FC = () => {
       {
         product_id: products[0].id,
         product_name: products[0].name,
+        size: products[0].sizes && products[0].sizes.length > 0 ? products[0].sizes[0].size : undefined,
         quantity: 5,
         unit_cost: products[0].purchase_price || 10,
       }
@@ -101,8 +104,11 @@ export const PurchasesView: React.FC = () => {
         if (prod) {
           copy[idx].product_id = prod.id;
           copy[idx].product_name = prod.name;
+          copy[idx].size = prod.sizes && prod.sizes.length > 0 ? prod.sizes[0].size : undefined;
           copy[idx].unit_cost = prod.purchase_price;
         }
+      } else if (field === 'size') {
+        copy[idx].size = String(val) || undefined;
       } else if (field === 'quantity') {
         const parsed = parseFloat(String(val).replace(',', '.'));
         copy[idx].quantity = isNaN(parsed) ? 1 : Math.max(0.001, Math.round(parsed * 1000) / 1000);
@@ -153,6 +159,7 @@ export const PurchasesView: React.FC = () => {
       items: purchaseItems.map(i => ({
         product_id: i.product_id,
         product_name: i.product_name,
+        ...(i.size ? { size: i.size } : {}),
         quantity: i.quantity,
         unit_cost: i.unit_cost,
         subtotal: i.quantity * i.unit_cost,
@@ -174,7 +181,7 @@ export const PurchasesView: React.FC = () => {
     <div className={`max-w-7xl mx-auto p-3 sm:p-6 pb-24 ${lang === 'ar' ? 'text-right' : 'text-left'} space-y-4`}>
       
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
         <div>
           <h2 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
             <Truck className="w-5 h-5 text-teal-600" />
@@ -189,7 +196,7 @@ export const PurchasesView: React.FC = () => {
 
         <button
           onClick={handleOpenNew}
-          className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer"
+          className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-sm shadow-teal-600/20 active:scale-95 transition cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>{lang === 'ar' ? 'فاتورة شراء جديدة' : 'Nouvel achat'}</span>
@@ -211,7 +218,7 @@ export const PurchasesView: React.FC = () => {
       </div>
 
       {/* List */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {filteredPurchases.length === 0 ? (
             <div className="p-12 text-center text-slate-400 text-xs">
@@ -242,7 +249,7 @@ export const PurchasesView: React.FC = () => {
 
                 <div className="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
                   <div className={lang === 'ar' ? 'text-left' : 'text-right'}>
-                    <div className="font-extrabold text-sm text-slate-900 dark:text-white">
+                    <div className="font-extrabold text-sm text-slate-900 dark:text-white tabular-nums">
                       {formatCurrency(p.total)}
                     </div>
                     {p.amount_due > 0 ? (
@@ -371,6 +378,31 @@ export const PurchasesView: React.FC = () => {
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
+
+                      {/* Optional Size Selector for Sized Products */}
+                      {(() => {
+                        const selectedProd = products.find(p => p.id === item.product_id);
+                        if (!selectedProd?.sizes || selectedProd.sizes.length === 0) return null;
+                        return (
+                          <div className="flex items-center gap-2 pt-1">
+                            <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300 shrink-0">
+                              {lang === 'ar' ? 'المقاس (Taille):' : 'Taille :'}
+                            </span>
+                            <select
+                              value={item.size || selectedProd.sizes[0].size}
+                              onChange={e => handleUpdateItemRow(idx, 'size', e.target.value)}
+                              className="flex-1 px-2.5 py-1.5 rounded-xl border border-teal-300 dark:border-teal-700 bg-teal-50/50 dark:bg-teal-950/40 text-teal-900 dark:text-teal-100 text-xs font-bold outline-hidden focus:ring-2 focus:ring-teal-500"
+                              dir="ltr"
+                            >
+                              {selectedProd.sizes.map(s => (
+                                <option key={s.size} value={s.size}>
+                                  {s.size} ({lang === 'ar' ? `المخزون الحالي: ${s.stock}` : `Stock: ${s.stock}`})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
 
                       {/* Quantity, Unit Cost, and Total Grid */}
                       <div className={`grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-700/50 ${lang === 'ar' ? 'text-right' : 'text-left'}`}>

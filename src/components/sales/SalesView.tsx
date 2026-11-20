@@ -24,6 +24,7 @@ import { Sale, SaleReturn, PaymentMethod } from '../../types';
 import { generateSaleWhatsAppText, openWhatsApp } from '../../services/whatsapp';
 import { formatMAD } from '../../i18n/locales';
 import { syncEngine } from '../../services/sync';
+import { getCartLineKey } from '../../utils/productSizes';
 import { EditSaleModal } from './EditSaleModal';
 
 export const SalesView: React.FC = () => {
@@ -122,9 +123,10 @@ export const SalesView: React.FC = () => {
 
   const handleOpenEditPayment = (sale: Sale) => {
     setEditPaymentSale(sale);
-    setEditPaymentMethod(sale.payment_method === 'CREDIT' ? 'CREDIT' : 'CREDIT');
+    const nextMethod: PaymentMethod = sale.payment_method === 'CREDIT' ? 'CASH' : 'CREDIT';
+    setEditPaymentMethod(nextMethod);
     setEditCustomerId(sale.customer_id || '');
-    setEditAmountPaid(sale.payment_method === 'CREDIT' ? '0' : (sale.amount_paid || 0).toString());
+    setEditAmountPaid(nextMethod === 'CREDIT' ? '0' : sale.total.toString());
   };
 
   const handleSaveEditPayment = (e: React.FormEvent) => {
@@ -167,7 +169,7 @@ export const SalesView: React.FC = () => {
     setReturnReason(lang === 'ar' ? 'سلعة معيبة أو رغبة الزبون' : 'Article défectueux ou souhait client');
     const initial: Record<string, number> = {};
     for (const item of sale.items) {
-      initial[item.product_id] = 0;
+      initial[getCartLineKey(item.product_id, item.size)] = 0;
     }
     setReturnQtys(initial);
   };
@@ -177,14 +179,18 @@ export const SalesView: React.FC = () => {
     if (!returnModalSale) return;
 
     const returnItems = returnModalSale.items
-      .filter(item => (returnQtys[item.product_id] || 0) > 0)
-      .map(item => ({
-        product_id: item.product_id,
-        product_name: item.product_name,
-        quantity: returnQtys[item.product_id],
-        unit_price: item.unit_price,
-        total: returnQtys[item.product_id] * item.unit_price,
-      }));
+      .filter(item => (returnQtys[getCartLineKey(item.product_id, item.size)] || 0) > 0)
+      .map(item => {
+        const qty = returnQtys[getCartLineKey(item.product_id, item.size)];
+        return {
+          product_id: item.product_id,
+          product_name: item.product_name,
+          ...(item.size ? { size: item.size } : {}),
+          quantity: qty,
+          unit_price: item.unit_price,
+          total: qty * item.unit_price,
+        };
+      });
 
     if (returnItems.length === 0) {
       alert(lang === 'ar' ? 'يرجى تحديد كمية سلعة واحدة على الأقل لإرجاعها' : 'Veuillez sélectionner au moins un article à retourner');
@@ -211,6 +217,7 @@ export const SalesView: React.FC = () => {
     db.createSaleReturn(saleReturn);
     setReturnModalSale(null);
     refreshData();
+    syncEngine.syncAll().then(refreshData).catch(() => {});
     alert(lang === 'ar' 
       ? `تم تسجيل المرتجع بنجاح واسترجاع السلع للمخزون بقيمة ${formatCurrency(totalRefund)}`
       : `Retour enregistré avec succès et stock réintégré pour une valeur de ${formatCurrency(totalRefund)}`);
@@ -243,7 +250,7 @@ export const SalesView: React.FC = () => {
     <div className={`max-w-7xl mx-auto p-3 sm:p-6 pb-24 ${lang === 'ar' ? 'text-right' : 'text-left'} space-y-4`}>
       
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
         <div>
           <h2 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white flex items-center gap-2">
             <ShoppingBag className="w-5 h-5 text-teal-600" />
@@ -303,7 +310,7 @@ export const SalesView: React.FC = () => {
           paginatedSales.map(sale => (
             <div
               key={sale.id}
-              className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/60 dark:border-slate-800/80 shadow-xs p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-teal-400 dark:hover:border-teal-500/75 hover:shadow-xs transition duration-150"
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-teal-400 dark:hover:border-teal-500/75 transition duration-150"
             >
               <div className="flex items-center gap-3">
                  <div className="w-10 h-10 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 flex items-center justify-center font-bold text-xs shrink-0">
@@ -355,11 +362,11 @@ export const SalesView: React.FC = () => {
 
               <div className="flex items-center justify-between sm:justify-end gap-4 border-t sm:border-t-0 pt-2 sm:pt-0">
                 <div className={lang === 'ar' ? 'text-left' : 'text-right'}>
-                  <div className="font-black text-sm text-slate-900 dark:text-white">
+                  <div className="font-black text-sm text-slate-900 dark:text-white tabular-nums">
                     {formatCurrency(sale.total)}
                   </div>
                   {sale.amount_due > 0 && (
-                    <div className="text-[10px] text-rose-600 font-bold animate-pulse">
+                    <div className="text-[11px] text-rose-600 dark:text-rose-400 font-bold tabular-nums">
                       {lang === 'ar' ? `باقي: ${formatCurrency(sale.amount_due)}` : `Reste: ${formatCurrency(sale.amount_due)}`}
                     </div>
                   )}
@@ -423,7 +430,7 @@ export const SalesView: React.FC = () => {
 
       {/* Premium Professional Pagination */}
       {totalPages > 1 && (
-        <div className="flex flex-col sm:flex-row gap-3 justify-between items-center bg-white dark:bg-slate-900 px-5 py-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs mt-4 text-xs font-bold text-slate-600 dark:text-slate-400">
+        <div className="flex flex-col sm:flex-row gap-3 justify-between items-center bg-white dark:bg-slate-900 px-5 py-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs mt-4 text-xs font-bold text-slate-600 dark:text-slate-400">
           <div className="flex items-center gap-1">
             <span>{lang === 'ar' ? 'عرض' : 'Affichage'}</span>
             <span className="text-slate-900 dark:text-white font-extrabold mx-1">{paginatedSales.length}</span>
@@ -528,34 +535,44 @@ export const SalesView: React.FC = () => {
               </div>
 
               <div className="space-y-2 max-h-48 overflow-y-auto">
-                {returnModalSale.items.map(item => (
-                  <div key={item.product_id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs">
-                    <div>
-                      <div className="font-bold">{item.product_name}</div>
-                      <div className="text-[10px] text-slate-500">
-                        {lang === 'ar' 
-                          ? `الكمية المباعة: ${item.quantity} (${formatMAD(item.unit_price, lang)} للقطعة)` 
-                          : `Qté vendue: ${item.quantity} (${formatMAD(item.unit_price, lang)}/pc)`}
+                {returnModalSale.items.map(item => {
+                  const lineKey = getCartLineKey(item.product_id, item.size);
+                  return (
+                    <div key={lineKey} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs">
+                      <div>
+                        <div className="font-bold flex items-center gap-1.5">
+                          <span>{item.product_name}</span>
+                          {item.size && (
+                            <span className="px-1.5 py-0.5 rounded bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200 text-[10px] font-black" dir="ltr">
+                              {item.size}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {lang === 'ar' 
+                            ? `الكمية المباعة: ${item.quantity} (${formatMAD(item.unit_price, lang)} للقطعة)` 
+                            : `Qté vendue: ${item.quantity} (${formatMAD(item.unit_price, lang)}/pc)`}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">{lang === 'ar' ? 'كمية الإرجاع:' : 'Qté retour:'}</span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          max={item.quantity}
+                          value={returnQtys[lineKey] !== undefined ? returnQtys[lineKey] : 0}
+                          onChange={e => {
+                            const parsed = parseFloat(e.target.value.replace(',', '.')) || 0;
+                            const val = Math.min(item.quantity, Math.max(0, Math.round(parsed * 1000) / 1000));
+                            setReturnQtys(prev => ({ ...prev, [lineKey]: val }));
+                          }}
+                          className="w-16 px-2 py-1 rounded-lg border border-teal-500 text-center font-bold text-xs bg-white dark:bg-slate-700"
+                        />
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-slate-400">{lang === 'ar' ? 'كمية الإرجاع:' : 'Qté retour:'}</span>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        max={item.quantity}
-                        value={returnQtys[item.product_id] !== undefined ? returnQtys[item.product_id] : 0}
-                        onChange={e => {
-                          const parsed = parseFloat(e.target.value.replace(',', '.')) || 0;
-                          const val = Math.min(item.quantity, Math.max(0, Math.round(parsed * 1000) / 1000));
-                          setReturnQtys(prev => ({ ...prev, [item.product_id]: val }));
-                        }}
-                        className="w-16 px-2 py-1 rounded-lg border border-teal-500 text-center font-bold text-xs bg-white dark:bg-slate-700"
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div>
@@ -789,7 +806,7 @@ export const SalesView: React.FC = () => {
                 <div className="text-[11px] text-emerald-700 dark:text-emerald-400 ps-5 space-y-0.5 max-h-24 overflow-y-auto">
                   {saleToDelete.items.map((it, idx) => (
                     <div key={idx} className="flex justify-between">
-                      <span>• {it.product_name}</span>
+                      <span>• {it.product_name}{it.size ? ` (${it.size})` : ''}</span>
                       <span className="font-bold font-mono">+{it.quantity}</span>
                     </div>
                   ))}

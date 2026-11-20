@@ -13,10 +13,14 @@ import {
 import { useApp } from '../../context/AppContext';
 import { isAccountBlocked, getBlockReason } from '../../services/accessControl';
 
-export const LoginView: React.FC = () => {
+interface LoginViewProps {
+  onBackToLanding?: () => void;
+}
+
+export const LoginView: React.FC<LoginViewProps> = ({ onBackToLanding }) => {
   const { loginWithSupabase, lang, setLang } = useApp();
   
-  const [email, setEmail] = useState(() => localStorage.getItem('tajer_remembered_email') || '');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -34,12 +38,6 @@ export const LoginView: React.FC = () => {
 
     setLoading(true);
     setErrorMessage('');
-
-    if (rememberMe) {
-      localStorage.setItem('tajer_remembered_email', email.trim());
-    } else {
-      localStorage.removeItem('tajer_remembered_email');
-    }
 
     const res = await loginWithSupabase(email.trim(), password);
     setLoading(false);
@@ -59,55 +57,63 @@ export const LoginView: React.FC = () => {
 
   return (
     <div 
-      className="min-h-screen w-full flex flex-col justify-between bg-gradient-to-b from-slate-100 via-slate-50 to-teal-50/30 text-slate-800 font-sans p-4 sm:p-6"
+      className="min-h-screen w-full flex flex-col justify-between bg-[#FAFBFD] text-slate-900 font-sans p-4 sm:p-6"
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
       {/* Top Header Bar */}
       <div className="w-full max-w-md mx-auto flex items-center justify-between pt-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-2xl bg-teal-600 text-white flex items-center justify-center shadow-md shadow-teal-600/20">
+          <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-xs">
             <Store className="w-5 h-5" />
           </div>
-          <div>
-            <span className="font-black text-sm tracking-wide text-slate-900 block leading-tight">تاجر • TAJER</span>
-            <span className="text-[10px] text-teal-600 font-bold uppercase tracking-wider block">POS & STORE CLOUD</span>
-          </div>
+          <span className="font-black text-base tracking-tight text-slate-900">تاجر · TAJER</span>
         </div>
 
-        {/* Language Selector */}
-        <div className="flex items-center gap-1 bg-white rounded-xl p-1 border border-slate-200 shadow-xs text-xs">
-          <button
-            type="button"
-            onClick={() => setLang('ar')}
-            className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer ${
-              lang === 'ar' ? 'bg-teal-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            العربية
-          </button>
-          <button
-            type="button"
-            onClick={() => setLang('fr')}
-            className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer ${
-              lang === 'fr' ? 'bg-teal-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Français
-          </button>
+        {/* Language & Landing Buttons */}
+        <div className="flex items-center gap-2">
+          {onBackToLanding && (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>{lang === 'ar' ? '← الرئيسية' : '← Accueil'}</span>
+            </button>
+          )}
+          <div className="flex items-center gap-1 bg-white rounded-xl p-1 border border-slate-200 text-xs">
+            <button
+              type="button"
+              onClick={() => setLang('ar')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                lang === 'ar' ? 'bg-teal-600 text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              العربية
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('fr')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                lang === 'fr' ? 'bg-teal-600 text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              FR
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Main Login Form Container */}
       <div className="w-full max-w-md mx-auto my-auto py-6">
-        <div className="bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-8 shadow-xl shadow-slate-200/70 space-y-6">
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
           
           {/* Welcome Text */}
           <div className="text-center space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 border border-teal-200/70 text-teal-800 text-xs font-bold mb-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-600" />
+            <div className="inline-flex items-center gap-1.5 text-teal-700 text-xs font-bold">
+              <ShieldCheck className="w-4 h-4 text-teal-600" />
               <span>{lang === 'ar' ? 'بوابة تسجيل الدخول الآمن' : 'Accès sécurisé utilisateur'}</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black text-slate-900">
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
               {lang === 'ar' ? 'تسجيل الدخول' : 'Connexion'}
             </h1>
             <p className="text-xs text-slate-500">
@@ -119,7 +125,7 @@ export const LoginView: React.FC = () => {
 
           {/* Error message */}
           {errorMessage && (
-            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2.5">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
               <div className="leading-relaxed">{errorMessage}</div>
             </div>

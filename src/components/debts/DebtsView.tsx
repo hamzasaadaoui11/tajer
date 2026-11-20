@@ -194,55 +194,55 @@ export const DebtsView: React.FC = () => {
       {/* Top Banner / Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {/* Customer Debts to Collect */}
-        <div className="bg-amber-500 text-white rounded-3xl p-5 shadow-md shadow-amber-500/20 flex items-center justify-between">
+        <div className="bg-amber-500 text-white rounded-2xl p-5 shadow-sm shadow-amber-500/20 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-1.5 text-xs text-amber-100 font-semibold mb-1">
               <Users className="w-4 h-4" />
               <span>{lang === 'ar' ? 'إجمالي ديون الزبائن الواجب استخلاصها (كريدي)' : 'Total crédits clients à recouvrer (Kreddi)'}</span>
             </div>
-            <div className="text-2xl sm:text-3xl font-black tracking-tight">
+            <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums">
               {formatCurrency(totalCustomerDebt)}
             </div>
-            <span className="text-[11px] text-amber-100 mt-1 inline-block">
+            <span className="text-[11px] text-amber-100 mt-1 inline-block tabular-nums">
               {lang === 'ar' 
                 ? `${filteredCustomers.length} عميل مسجل بذمته مبالغ غير مسددة` 
                 : `${filteredCustomers.length} client(s) avec solde impayé`}
             </span>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-xs flex items-center justify-center">
+          <div className="w-12 h-12 rounded-xl bg-white/15 flex items-center justify-center">
             <DollarSign className="w-6 h-6" />
           </div>
         </div>
 
         {/* Supplier Debts to Pay */}
-        <div className="bg-slate-900 text-white rounded-3xl p-5 shadow-sm flex items-center justify-between">
+        <div className="bg-slate-900 text-white rounded-2xl p-5 shadow-sm flex items-center justify-between">
           <div>
             <div className="flex items-center gap-1.5 text-xs text-slate-400 font-semibold mb-1">
               <Truck className="w-4 h-4 text-teal-400" />
               <span>{lang === 'ar' ? 'مستحقات الموردين والشركات الواجب تسديدها' : 'Dettes fournisseurs à régler'}</span>
             </div>
-            <div className="text-2xl sm:text-3xl font-black tracking-tight text-teal-300">
+            <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-teal-300">
               {formatCurrency(totalSupplierDebt)}
             </div>
-            <span className="text-[11px] text-slate-400 mt-1 inline-block">
+            <span className="text-[11px] text-slate-400 mt-1 inline-block tabular-nums">
               {lang === 'ar'
                 ? `${filteredSuppliers.length} مورد بانتظار السداد`
                 : `${filteredSuppliers.length} fournisseur(s) en attente de règlement`}
             </span>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-white/5 flex items-center justify-center">
+          <div className="w-12 h-12 rounded-xl bg-white/10 flex items-center justify-center">
             <CreditCard className="w-6 h-6 text-teal-400" />
           </div>
         </div>
       </div>
 
       {/* Tabs, Actions & Search */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3">
         {/* Tab switch */}
-        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl w-full sm:w-auto">
+        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl w-full sm:w-auto">
           <button
             onClick={() => setActiveTab('customers')}
-            className={`flex-1 sm:flex-none px-4 sm:px-5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`flex-1 sm:flex-none px-4 sm:px-5 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'customers'
                 ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-400 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
@@ -256,7 +256,7 @@ export const DebtsView: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('suppliers')}
-            className={`flex-1 sm:flex-none px-4 sm:px-5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`flex-1 sm:flex-none px-4 sm:px-5 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
               activeTab === 'suppliers'
                 ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-400 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
@@ -307,7 +307,7 @@ export const DebtsView: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {activeTab === 'customers' ? (
           filteredCustomers.length === 0 ? (
-            <div className="col-span-full bg-white dark:bg-slate-900 rounded-3xl p-12 text-center text-slate-400 text-xs border border-slate-200 dark:border-slate-800">
+            <div className="col-span-full bg-white dark:bg-slate-900 rounded-2xl p-12 text-center text-slate-400 text-xs border border-slate-200 dark:border-slate-800">
               {lang === 'ar' ? 'الحمد لله! لا توجد ديون مستحقة على الزبائن حالياً.' : 'Aucun crédit client en cours.'}
             </div>
           ) : (
@@ -316,7 +316,7 @@ export const DebtsView: React.FC = () => {
               return (
                 <div
                   key={customer.id}
-                  className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between"
+                  className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-start justify-between">
@@ -331,7 +331,7 @@ export const DebtsView: React.FC = () => {
                       </div>
 
                       <div className={lang === 'ar' ? 'text-left' : 'text-right'}>
-                        <span className="font-extrabold text-base text-amber-600 dark:text-amber-400">
+                        <span className="font-extrabold text-base text-amber-600 dark:text-amber-400 tabular-nums">
                           {formatCurrency(customer.total_debt)}
                         </span>
                         <div className="text-[10px] text-slate-400">{lang === 'ar' ? 'باقي في الذمة' : 'Solde dû'}</div>
