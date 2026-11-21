@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS public.businesses (
     email TEXT,
     tax_enabled BOOLEAN DEFAULT false,
     default_tax_rate NUMERIC(5,2) DEFAULT 20.00,
+    scan_mode TEXT DEFAULT 'camera',
+    bt_scanner_name TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );

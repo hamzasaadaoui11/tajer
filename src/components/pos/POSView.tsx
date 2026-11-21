@@ -20,12 +20,15 @@ import {
   ChevronRight,
   ChevronLeft,
   ChevronDown,
-  Maximize2
+  Maximize2,
+  Bluetooth,
+  ScanBarcode
 } from 'lucide-react';
 import { useApp, CartItem } from '../../context/AppContext';
 import { db } from '../../services/db';
 import { PaymentMethod, Customer, Sale, Product } from '../../types';
 import { playBeep } from '../../services/barcode';
+import { bluetoothScannerService } from '../../services/bluetoothScanner';
 import { formatMAD, formatUnit } from '../../i18n/locales';
 import { syncEngine } from '../../services/sync';
 import { ProductImageModal } from '../common/ProductImageModal';
@@ -151,8 +154,13 @@ export const POSView: React.FC = () => {
     setCartCustomer,
     cartTotals,
     setActiveSaleReceipt,
+    isBarcodeScannerOpen,
     setIsBarcodeScannerOpen,
     setBarcodeScanTarget,
+    pendingSizeProduct,
+    preferredScanMode,
+    setPreferredScanMode,
+    btScannerStatus,
     formatCurrency,
     refreshData,
     dataVersion,
@@ -164,6 +172,7 @@ export const POSView: React.FC = () => {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [barcodeInput, setBarcodeInput] = useState('');
   const [mobileTab, setMobileTab] = useState<'products' | 'cart'>('products');
+  const [scanFeedback, setScanFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -231,17 +240,74 @@ export const POSView: React.FC = () => {
     imageService.loadImagesForProducts(paginatedProducts);
   }, [paginatedProducts]);
 
+  // Process barcode lookup & cart addition (shared between direct input and Bluetooth douchette)
+  const processScannedBarcode = (rawCode: string): boolean => {
+    const clean = rawCode.trim();
+    if (!clean) return false;
+
+    const prod =
+      db.getProductByBarcode(clean, business.id) ||
+      products.find((p) => p.sku && p.sku.toLowerCase() === clean.toLowerCase());
+
+    if (prod) {
+      playBeep();
+      addToCart(prod);
+      setScanFeedback({
+        ok: true,
+        text: lang === 'ar' ? `تمت إضافة: ${prod.name}` : `Ajouté : ${prod.name}`,
+      });
+      return true;
+    }
+
+    setScanFeedback({
+      ok: false,
+      text:
+        lang === 'ar'
+          ? `السلعة غير مسجلة بالباركود: ${clean}`
+          : `Article non trouvé avec ce code-barres : ${clean}`,
+    });
+    return false;
+  };
+
+  useEffect(() => {
+    if (!scanFeedback) return;
+    const t = setTimeout(() => setScanFeedback(null), 3200);
+    return () => clearTimeout(t);
+  }, [scanFeedback]);
+
+  // Listen to background Bluetooth Douchette scans (BLE GATT or HID) when on POS
+  useEffect(() => {
+    const unsub = bluetoothScannerService.subscribeScans((scannedCode) => {
+      // Skip if any modal is currently handling scanning or blocking POS
+      if (
+        isBarcodeScannerOpen ||
+        isPaymentOpen ||
+        customerModalOpen ||
+        pendingSizeProduct ||
+        selectedImageProduct
+      ) {
+        return;
+      }
+      processScannedBarcode(scannedCode);
+    });
+    return unsub;
+  }, [
+    isBarcodeScannerOpen,
+    isPaymentOpen,
+    customerModalOpen,
+    pendingSizeProduct,
+    selectedImageProduct,
+    business.id,
+    products,
+    lang,
+  ]);
+
   // Handle direct barcode scanner enter
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!barcodeInput.trim()) return;
-    const prod = db.getProductByBarcode(barcodeInput.trim(), business.id);
-    if (prod) {
-      playBeep();
-      addToCart(prod);
+    if (processScannedBarcode(barcodeInput)) {
       setBarcodeInput('');
-    } else {
-      alert(lang === 'ar' ? `السلعة غير مسجلة بالباركود: ${barcodeInput}` : `Article non trouvé avec ce code-barres : ${barcodeInput}`);
     }
   };
 
@@ -384,6 +450,17 @@ export const POSView: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && searchQuery.trim()) {
+                  const exactMatch = db.getProductByBarcode(searchQuery.trim(), business.id);
+                  if (exactMatch) {
+                    e.preventDefault();
+                    if (processScannedBarcode(searchQuery.trim())) {
+                      setSearchQuery('');
+                    }
+                  }
+                }
+              }}
               placeholder={lang === 'ar' ? 'ابحث عن سلعة بالاسم أو الرمز...' : 'Rechercher un produit...'}
               className="w-full h-10 ps-9 pe-8 rounded-2xl bg-white dark:bg-slate-800 text-xs leading-normal focus:ring-2 focus:ring-teal-500 outline-hidden border border-slate-200/80 dark:border-slate-700 shadow-xs font-medium"
             />
@@ -409,19 +486,75 @@ export const POSView: React.FC = () => {
             />
           </form>
 
-          {/* Camera Scanner Button */}
+          {/* Bluetooth Douchette Quick Button */}
           <button
             type="button"
             onClick={() => {
+              setPreferredScanMode('douchette');
+              setBarcodeScanTarget('pos');
+              setIsBarcodeScannerOpen(true);
+            }}
+            className={`relative h-10 px-2.5 sm:px-3 rounded-2xl flex items-center justify-center gap-1.5 shrink-0 font-bold text-xs shadow-xs active:scale-95 transition cursor-pointer border ${
+              btScannerStatus.connected || preferredScanMode === 'douchette'
+                ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600 shadow-blue-600/20'
+                : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700'
+            }`}
+            title={
+              lang === 'ar'
+                ? 'مسح الباركود بدوشيت البلوتوث (Douchette)'
+                : 'Scanner avec douchette Bluetooth'
+            }
+          >
+            <Bluetooth className="w-4 h-4 shrink-0" />
+            <span className="hidden xl:inline">
+              {lang === 'ar' ? 'دوشيت' : 'Douchette'}
+            </span>
+            {btScannerStatus.connected && (
+              <span className="w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white/80 shrink-0" />
+            )}
+          </button>
+
+          {/* Camera / Default Scanner Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setPreferredScanMode('camera');
               setBarcodeScanTarget('pos');
               setIsBarcodeScannerOpen(true);
             }}
             className="w-10 h-10 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-md shadow-teal-600/20 active:scale-95 transition cursor-pointer"
-            title={lang === 'ar' ? 'فتح كاميرا مسح الباركود' : 'Ouvrir la caméra pour scanner'}
+            title={lang === 'ar' ? 'فتح كاميرا الهاتف لمسح الباركود (EAN-13)' : 'Ouvrir la caméra pour scanner'}
           >
             <Barcode className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Non-blocking Barcode Scan Feedback Banner */}
+        {scanFeedback && (
+          <div
+            className={`mb-2.5 px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 shrink-0 animate-in fade-in duration-150 ${
+              scanFeedback.ok
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
+                : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {scanFeedback.ok ? (
+                <ScanBarcode className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              )}
+              <span className="truncate">{scanFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setScanFeedback(null)}
+              className="p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Category Selector Dropdown */}
         <div className="mb-3 shrink-0 select-none flex items-center gap-2 px-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-xs">

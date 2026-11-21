@@ -45,6 +45,8 @@ export interface Business {
   email?: string;
   taxEnabled: boolean;
   defaultTaxRate: number; // e.g. 20%
+  scanMode?: 'camera' | 'douchette';
+  btScannerName?: string;
   created_at: string;
   updated_at: string;
 }

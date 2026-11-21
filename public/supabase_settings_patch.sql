@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS public.businesses (
     email TEXT,
     tax_enabled BOOLEAN DEFAULT false,
     default_tax_rate NUMERIC(5,2) DEFAULT 20.00,
+    scan_mode TEXT DEFAULT 'camera',
+    bt_scanner_name TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -58,6 +60,8 @@ ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS capital TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS tax_enabled BOOLEAN DEFAULT false;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS default_tax_rate NUMERIC(5,2) DEFAULT 20.00;
+ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS scan_mode TEXT DEFAULT 'camera';
+ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS bt_scanner_name TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 -- 3. التأكد من إنشاء جدول الفروع (branches) لربط الهاتف والمدينة

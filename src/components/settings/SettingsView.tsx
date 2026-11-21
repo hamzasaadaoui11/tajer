@@ -31,13 +31,17 @@ import {
   Code,
   Copy,
   Database,
-  Save
+  Save,
+  ScanBarcode,
+  Camera,
+  Power
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
 import { syncEngine } from '../../services/sync';
 import { Category } from '../../types';
 import { thermalPrinterService } from '../../services/thermalPrinter';
+import { bluetoothScannerService } from '../../services/bluetoothScanner';
 import { ThermalPrinterGuideModal } from '../common/ThermalPrinterGuideModal';
 import { CURRENT_APP_BUILD, forceFullCleanUpdate } from '../../services/appUpdater';
 
@@ -58,6 +62,11 @@ export const SettingsView: React.FC = () => {
     updatePassword,
     printSettings,
     updatePrintSettings,
+    preferredScanMode,
+    setPreferredScanMode,
+    btScannerStatus,
+    connectBtScanner,
+    disconnectBtScanner,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'store' | 'general' | 'categories' | 'security'>('store');
@@ -80,6 +89,39 @@ export const SettingsView: React.FC = () => {
   const [printerTestMsg, setPrinterTestMsg] = useState<{ success?: boolean; text?: string } | null>(null);
   const [savedPrinter, setSavedPrinter] = useState(thermalPrinterService.getSavedPrinterName());
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
+
+  // Bluetooth Douchette State
+  const [isConnectingBt, setIsConnectingBt] = useState(false);
+  const [btTestMsg, setBtTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [btTestScanInput, setBtTestScanInput] = useState('');
+  const [btLastScanned, setBtLastScanned] = useState<{ code: string; productName?: string } | null>(null);
+
+  React.useEffect(() => {
+    const unsub = bluetoothScannerService.subscribeScans((code) => {
+      const matched = db.getProductByBarcode(code, business.id);
+      setBtTestScanInput(code);
+      setBtLastScanned({ code, productName: matched?.name });
+    });
+    return unsub;
+  }, [business.id]);
+
+  const handleConnectBtDouchette = async () => {
+    setIsConnectingBt(true);
+    setBtTestMsg(null);
+    const res = await connectBtScanner();
+    setIsConnectingBt(false);
+    if (res.success) {
+      setBtTestMsg({
+        ok: true,
+        text: res.info || (lang === 'ar' ? 'تم ربط الدوشيت بالبلوتوث بنجاح!' : 'Douchette Bluetooth connectée !'),
+      });
+    } else {
+      setBtTestMsg({
+        ok: false,
+        text: res.error || (lang === 'ar' ? 'تعذر ربط الدوشيت بالبلوتوث' : 'Échec de connexion'),
+      });
+    }
+  };
 
   const handleForceCleanUpdate = async () => {
     setIsUpdatingApp(true);
@@ -1698,6 +1740,177 @@ export const SettingsView: React.FC = () => {
                 <span>{printerTestMsg.text}</span>
               </div>
             )}
+
+            {/* Bluetooth Barcode Douchette Section */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <ScanBarcode className="w-4 h-4 text-blue-600" />
+                  <span>{lang === 'ar' ? 'قارئ الباركود بالبلوتوث (Douchette Code-barres)' : 'Douchette Code-barres Bluetooth'}</span>
+                </h4>
+                {btScannerStatus.connected && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>{btScannerStatus.mode === 'ble' ? 'BLE متصل' : 'HID جاهز'}</span>
+                  </span>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                {lang === 'ar'
+                  ? 'اختر طريقة مسح الباركود الافتراضية (كاميرا الهاتف EAN-13 أو دوشيت البلوتوث). يدعم التطبيق الدوشيت اللاسلكية بالبلوتوث مباشرة (BLE) أو عبر لوحة المفاتيح التلقائية (Bluetooth HID).'
+                  : 'Choisissez le mode de scan par défaut (Caméra téléphone EAN-13 ou Douchette Bluetooth BLE / HID).'}
+              </p>
+
+              {/* Default Scan Mode Selector (persisted in Supabase user_metadata) */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div>
+                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-200">
+                    {lang === 'ar' ? 'طريقة المسح الافتراضية (تُحفظ سحابياً)' : 'Mode de scan par défaut'}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {lang === 'ar' ? 'يمكنك أيضاً التبديل بينهما مباشرة من شاشة البيع POS' : 'Modifiable à tout moment depuis la caisse POS'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setPreferredScanMode('camera')}
+                    className={`flex-1 sm:flex-none px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      preferredScanMode === 'camera'
+                        ? 'bg-teal-600 text-white shadow-xs'
+                        : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-600'
+                    }`}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{lang === 'ar' ? 'كاميرا الهاتف' : 'Caméra'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreferredScanMode('douchette')}
+                    className={`flex-1 sm:flex-none px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      preferredScanMode === 'douchette'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-600'
+                    }`}
+                  >
+                    <Bluetooth className="w-3.5 h-3.5" />
+                    <span>{lang === 'ar' ? 'دوشيت بلوتوث' : 'Douchette'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Paired Douchette Status Badge */}
+              {btScannerStatus.deviceName && (
+                <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 flex items-center justify-between text-xs gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Bluetooth className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span className="font-bold text-blue-900 dark:text-blue-200 truncate">
+                      {btScannerStatus.deviceName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[10px] text-blue-700 dark:text-blue-300 font-medium">
+                      {btScannerStatus.connected
+                        ? (lang === 'ar' ? 'متصلة وجاهزة' : 'Connectée')
+                        : (lang === 'ar' ? 'محفوظة سحابياً' : 'Mémorisée')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => disconnectBtScanner()}
+                      className="p-1 rounded-lg bg-white dark:bg-slate-800 text-rose-600 hover:bg-rose-50 border border-rose-200 dark:border-rose-900 cursor-pointer"
+                      title={lang === 'ar' ? 'فصل الدوشيت' : 'Déconnecter'}
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Connect Button */}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleConnectBtDouchette}
+                  disabled={isConnectingBt}
+                  className="py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {isConnectingBt ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{lang === 'ar' ? 'جاري البحث بالبلوتوث...' : 'Recherche Bluetooth...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bluetooth className="w-3.5 h-3.5" />
+                      <span>{lang === 'ar' ? 'ربط الدوشيت بالبلوتوث (Connecter Douchette)' : 'Connecter la douchette Bluetooth'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {btTestMsg && (
+                <div className={`p-2.5 rounded-xl text-xs flex items-center gap-2 ${
+                  btTestMsg.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200'
+                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200'
+                }`}>
+                  {btTestMsg.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />}
+                  <span>{btTestMsg.text}</span>
+                </div>
+              )}
+
+              {/* Live Douchette Test Zone */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  {lang === 'ar' ? 'منطقة اختبار الدوشيت (امسح أي باركود للتجربة الآن):' : 'Zone de test douchette (scannez un code-barres ici) :'}
+                </label>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const clean = btTestScanInput.trim();
+                    if (!clean) return;
+                    const matched = db.getProductByBarcode(clean, business.id);
+                    setBtLastScanned({ code: clean, productName: matched?.name });
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    data-douchette-capture="true"
+                    value={btTestScanInput}
+                    onChange={(e) => setBtTestScanInput(e.target.value)}
+                    placeholder={lang === 'ar' ? 'اضغط هنا ثم امسح الباركود بالدوشيت...' : 'Cliquez ici puis scannez avec la douchette...'}
+                    className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono outline-hidden focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'اختبار' : 'Tester'}
+                  </button>
+                </form>
+
+                {btLastScanned && (
+                  <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs flex flex-wrap items-center justify-between gap-2 text-emerald-800 dark:text-emerald-200 font-bold">
+                    <span className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        {lang === 'ar'
+                          ? `✓ تم التقاط الباركود بنجاح: ${btLastScanned.code}`
+                          : `✓ Code-barres capturé : ${btLastScanned.code}`}
+                      </span>
+                    </span>
+                    {btLastScanned.productName && (
+                      <span className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 text-[11px]">
+                        {btLastScanned.productName}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* App Version & Self-Healing Cache Section */}
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
               <div className="flex items-center justify-between">
@@ -2131,6 +2344,8 @@ CREATE TABLE IF NOT EXISTS public.businesses (
     email TEXT,
     tax_enabled BOOLEAN DEFAULT false,
     default_tax_rate NUMERIC(5,2) DEFAULT 20.00,
+    scan_mode TEXT DEFAULT 'camera',
+    bt_scanner_name TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -2158,6 +2373,8 @@ ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS capital TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS tax_enabled BOOLEAN DEFAULT false;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS default_tax_rate NUMERIC(5,2) DEFAULT 20.00;
+ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS scan_mode TEXT DEFAULT 'camera';
+ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS bt_scanner_name TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 -- 3. جدول الفروع (branches)
@@ -2235,6 +2452,8 @@ CREATE TABLE IF NOT EXISTS public.businesses (
     email TEXT,
     tax_enabled BOOLEAN DEFAULT false,
     default_tax_rate NUMERIC(5,2) DEFAULT 20.00,
+    scan_mode TEXT DEFAULT 'camera',
+    bt_scanner_name TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -2262,6 +2481,8 @@ ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS capital TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS tax_enabled BOOLEAN DEFAULT false;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS default_tax_rate NUMERIC(5,2) DEFAULT 20.00;
+ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS scan_mode TEXT DEFAULT 'camera';
+ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS bt_scanner_name TEXT;
 ALTER TABLE public.businesses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 -- 3. جدول الفروع (branches)

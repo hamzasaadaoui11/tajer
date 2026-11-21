@@ -9,11 +9,17 @@ import {
   Image as ImageIcon, 
   RefreshCw, 
   FlipHorizontal, 
-  AlertCircle 
+  AlertCircle,
+  Bluetooth,
+  ScanBarcode,
+  CheckCircle2,
+  Loader2,
+  Power
 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useApp, BarcodeScanMode } from '../../context/AppContext';
 import { playBeep } from '../../services/barcode';
 import { db } from '../../services/db';
+import { bluetoothScannerService } from '../../services/bluetoothScanner';
 import { BrowserMultiFormatReader, BarcodeFormat, DecodeHintType } from '@zxing/library';
 
 // Setup ZXing Hints for ultrafast barcode scanning focusing on retail/product EANs
@@ -37,13 +43,22 @@ export const BarcodeScannerModal: React.FC = () => {
     barcodeScanTarget,
     barcodeScanCallback,
     setBarcodeScanCallback,
+    preferredScanMode,
+    setPreferredScanMode,
+    btScannerStatus,
+    connectBtScanner,
+    disconnectBtScanner,
     business,
     addToCart,
     setCurrentView,
     lang,
   } = useApp();
 
+  const [activeMode, setActiveMode] = useState<BarcodeScanMode>(preferredScanMode);
   const [manualCode, setManualCode] = useState('');
+  const [douchetteInput, setDouchetteInput] = useState('');
+  const [btConnectLoading, setBtConnectLoading] = useState(false);
+  const [btFeedback, setBtFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraSlowNotice, setCameraSlowNotice] = useState(false);
@@ -59,6 +74,7 @@ export const BarcodeScannerModal: React.FC = () => {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const douchetteInputRef = useRef<HTMLInputElement | null>(null);
 
   const stopActiveScanner = () => {
     try {
@@ -107,6 +123,42 @@ export const BarcodeScannerModal: React.FC = () => {
       // Product not found in local inventory
       setNotFoundBarcode(clean);
       setIsScannerPaused(true);
+    }
+  };
+
+  const handleBarcodeFoundRef = useRef(handleBarcodeFound);
+  handleBarcodeFoundRef.current = handleBarcodeFound;
+
+  const handleConnectDouchette = async () => {
+    setBtConnectLoading(true);
+    setBtFeedback(null);
+    const res = await connectBtScanner();
+    setBtConnectLoading(false);
+    if (res.success) {
+      setBtFeedback({
+        ok: true,
+        text: res.info || (lang === 'ar' ? 'تم ربط الدوشيت بالبلوتوث بنجاح!' : 'Douchette Bluetooth connectée !'),
+      });
+      setTimeout(() => douchetteInputRef.current?.focus(), 100);
+    } else {
+      setBtFeedback({
+        ok: false,
+        text: res.error || (lang === 'ar' ? 'تعذر الربط بالبلوتوث' : 'Échec de connexion Bluetooth'),
+      });
+    }
+  };
+
+  const handleSwitchMode = (mode: BarcodeScanMode) => {
+    setActiveMode(mode);
+    setPreferredScanMode(mode);
+    setNotFoundBarcode(null);
+    setIsScannerPaused(false);
+    if (mode === 'douchette') {
+      stopActiveScanner();
+      bluetoothScannerService.startHidListening();
+      setTimeout(() => douchetteInputRef.current?.focus(), 120);
+    } else {
+      setTimeout(() => startCamera(activeCameraId || 'environment'), 120);
     }
   };
 
@@ -318,14 +370,27 @@ export const BarcodeScannerModal: React.FC = () => {
   useEffect(() => {
     if (!isBarcodeScannerOpen) return;
 
+    const initialMode = preferredScanMode;
+    setActiveMode(initialMode);
     setCameraError(null);
     setCameraActive(false);
     setCameraSlowNotice(false);
     setNotFoundBarcode(null);
     setManualCode('');
+    setDouchetteInput('');
+    setBtFeedback(null);
     setIsScannerPaused(false);
     setIsTorchOn(false);
     setHasTorch(false);
+
+    if (initialMode === 'douchette') {
+      bluetoothScannerService.startHidListening();
+      const focusTimer = setTimeout(() => douchetteInputRef.current?.focus(), 150);
+      return () => {
+        clearTimeout(focusTimer);
+        stopActiveScanner();
+      };
+    }
 
     // Timeout alert if camera takes too long
     const slowTimer = setTimeout(() => {
@@ -342,6 +407,18 @@ export const BarcodeScannerModal: React.FC = () => {
       stopActiveScanner();
     };
   }, [isBarcodeScannerOpen]);
+
+  // Listen to Bluetooth Douchette scans (BLE GATT & global HID) while modal is open
+  useEffect(() => {
+    if (!isBarcodeScannerOpen) return;
+    const unsub = bluetoothScannerService.subscribeScans((code) => {
+      if (!isScannerPaused) {
+        setDouchetteInput(code);
+        handleBarcodeFoundRef.current(code);
+      }
+    });
+    return unsub;
+  }, [isBarcodeScannerOpen, isScannerPaused]);
 
   const handleFlipCamera = async () => {
     if (camerasList.length > 1 && activeCameraId) {
@@ -380,12 +457,20 @@ export const BarcodeScannerModal: React.FC = () => {
         {/* Header */}
         <div className="p-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-            <Camera className="w-5 h-5 text-teal-600" />
-            <span>{lang === 'ar' ? 'ماسح الباركود الاحترافي (ZXing)' : 'Scanner de code-barres (ZXing)'}</span>
+            {activeMode === 'douchette' ? (
+              <Bluetooth className="w-5 h-5 text-blue-600" />
+            ) : (
+              <Camera className="w-5 h-5 text-teal-600" />
+            )}
+            <span>
+              {activeMode === 'douchette'
+                ? (lang === 'ar' ? 'مسح الباركود بالدوشيت (Bluetooth)' : 'Scanner par Douchette Bluetooth')
+                : (lang === 'ar' ? 'ماسح الباركود الاحترافي (EAN-13)' : 'Scanner de code-barres (EAN-13)')}
+            </span>
           </div>
           <div className="flex items-center gap-1">
             {/* Flip Camera */}
-            {cameraActive && (
+            {activeMode === 'camera' && cameraActive && (
               <button
                 type="button"
                 onClick={handleFlipCamera}
@@ -397,7 +482,7 @@ export const BarcodeScannerModal: React.FC = () => {
             )}
 
             {/* Torch */}
-            {hasTorch && (
+            {activeMode === 'camera' && hasTorch && (
               <button
                 type="button"
                 onClick={toggleTorch}
@@ -422,9 +507,145 @@ export const BarcodeScannerModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Viewfinder Area */}
+        {/* Scanner Mode Tabs: Phone Camera vs Bluetooth Douchette */}
+        <div className="px-3.5 pt-3">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('camera')}
+              className={`py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                activeMode === 'camera'
+                  ? 'bg-white dark:bg-slate-900 text-teal-600 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'كاميرا الهاتف' : 'Caméra téléphone'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('douchette')}
+              className={`py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                activeMode === 'douchette'
+                  ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              <Bluetooth className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'دوشيت بلوتوث' : 'Douchette Bluetooth'}</span>
+              {btScannerStatus.connected && (
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Viewfinder / Douchette Area */}
         <div className="p-3.5 space-y-3">
-          <div className="relative w-full bg-slate-950 rounded-2xl overflow-hidden flex flex-col items-center justify-center min-h-[250px] h-[260px] shadow-inner">
+          {activeMode === 'douchette' ? (
+            <div className="space-y-3">
+              {/* Bluetooth Douchette Connection Card */}
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-blue-50 to-slate-50 dark:from-blue-950/30 dark:to-slate-900 border border-blue-200/80 dark:border-blue-800/60 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                      <ScanBarcode className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="font-extrabold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span>{lang === 'ar' ? 'قارئ الباركود بالبلوتوث (Douchette)' : 'Douchette Code-barres Bluetooth'}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
+                        <span className={`inline-block w-2 h-2 rounded-full ${btScannerStatus.connected ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                        <span>
+                          {btScannerStatus.mode === 'ble'
+                            ? (lang === 'ar' ? `متصل مباشرة (BLE): ${btScannerStatus.deviceName}` : `Connecté (BLE) : ${btScannerStatus.deviceName}`)
+                            : btScannerStatus.deviceName
+                              ? (lang === 'ar' ? `جاهز (HID): ${btScannerStatus.deviceName}` : `Prêt (HID) : ${btScannerStatus.deviceName}`)
+                              : (lang === 'ar' ? 'جاهز لاستقبال مسح البلوتوث (HID / BLE)' : 'Prêt pour réception Bluetooth (HID / BLE)')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  {btScannerStatus.deviceName && (
+                    <button
+                      type="button"
+                      onClick={disconnectBtScanner}
+                      title={lang === 'ar' ? 'قطع الاتصال' : 'Déconnecter'}
+                      className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Power className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Connect Bluetooth Button */}
+                <button
+                  type="button"
+                  onClick={handleConnectDouchette}
+                  disabled={btConnectLoading}
+                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm shadow-blue-600/20 active:scale-[0.98] transition cursor-pointer disabled:opacity-60"
+                >
+                  {btConnectLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{lang === 'ar' ? 'جاري البحث والربط بالبلوتوث...' : 'Connexion Bluetooth...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bluetooth className="w-4 h-4" />
+                      <span>{lang === 'ar' ? 'ربط الدوشيت بالبلوتوث (Connecter Douchette)' : 'Connecter une Douchette Bluetooth'}</span>
+                    </>
+                  )}
+                </button>
+
+                {btFeedback && (
+                  <div className={`p-2.5 rounded-xl text-[11px] font-medium flex items-start gap-2 ${
+                    btFeedback.ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
+                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800'
+                  }`}>
+                    {btFeedback.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" /> : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />}
+                    <span>{btFeedback.text}</span>
+                  </div>
+                )}
+
+                {/* Dedicated Live Scan Capture Box */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (douchetteInput.trim()) {
+                      const code = douchetteInput.trim();
+                      setDouchetteInput('');
+                      handleBarcodeFound(code);
+                    }
+                  }}
+                  className="space-y-1.5"
+                >
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    {lang === 'ar' ? 'منطقة استقبال المسح الفوري بالدوشيت:' : 'Zone de capture directe de la douchette :'}
+                  </label>
+                  <input
+                    ref={douchetteInputRef}
+                    type="text"
+                    data-douchette-capture="true"
+                    value={douchetteInput}
+                    onChange={(e) => setDouchetteInput(e.target.value)}
+                    placeholder={lang === 'ar' ? 'وجّه الدوشيت نحو الباركود واضغط للماسح...' : 'Scannez le code-barres avec votre douchette...'}
+                    className="w-full px-3.5 py-3 rounded-xl border-2 border-dashed border-blue-400 dark:border-blue-600 bg-white dark:bg-slate-950 text-xs font-mono font-bold text-center text-slate-900 dark:text-white focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 outline-hidden"
+                    autoFocus
+                  />
+                </form>
+
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {lang === 'ar'
+                    ? '💡 ملاحظة: أغلب أجهزة الدوشيت بلوتوث (HID) تشتغل مباشرة بمجرد ربطها في إعدادات البلوتوث للهاتف أو الحاسوب. هذا الخيار محفوظ لحسابك كوضع افتراضي.'
+                    : '💡 Astuce : La majorité des douchettes Bluetooth (HID) fonctionnent immédiatement une fois jumelées dans les réglages Bluetooth de votre appareil.'}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="relative w-full bg-slate-950 rounded-2xl overflow-hidden flex flex-col items-center justify-center min-h-[250px] h-[260px] shadow-inner">
             
             {/* Native Video Feed */}
             <video 
@@ -509,9 +730,10 @@ export const BarcodeScannerModal: React.FC = () => {
               </>
             )}
           </div>
+          )}
 
           {/* Pro iPhone/Android Camera Tip */}
-          {cameraActive && !isScannerPaused && (
+          {activeMode === 'camera' && cameraActive && !isScannerPaused && (
             <div className="p-2.5 rounded-xl bg-teal-500/10 border border-teal-500/20 text-[11px] text-teal-800 dark:text-teal-200 flex items-start gap-1.5 leading-relaxed">
               <span className="shrink-0 text-xs">💡</span>
               <div>
@@ -578,6 +800,7 @@ export const BarcodeScannerModal: React.FC = () => {
           </form>
 
           {/* Native Camera Capture Button (100% Reliable for Phones) */}
+          {activeMode === 'camera' && (
           <div className="pt-1">
             <input
               ref={fileInputRef}
@@ -600,6 +823,7 @@ export const BarcodeScannerModal: React.FC = () => {
               </span>
             </label>
           </div>
+          )}
 
           {/* Fast Quick Products for testing */}
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800">

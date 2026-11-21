@@ -24,7 +24,8 @@ import {
   Eye,
   EyeOff,
   Coins,
-  Ruler
+  Ruler,
+  Bluetooth
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
@@ -688,7 +689,7 @@ export const ProductsView: React.FC = () => {
                 setSearch(scannedCode);
               });
             }}
-            title={lang === 'ar' ? 'مسح الباركود للبحث عن السلعة' : 'Scanner pour rechercher'}
+            title={lang === 'ar' ? 'مسح الباركود بالكاميرا أو دوشيت البلوتوث' : 'Scanner (Caméra ou Douchette Bluetooth)'}
             className="absolute end-2 top-2 p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 hover:text-teal-600 transition cursor-pointer"
           >
             <Camera className="w-3.5 h-3.5" />
@@ -1258,6 +1259,11 @@ export const ProductsView: React.FC = () => {
                     type="text"
                     value={barcode}
                     onChange={e => setBarcode(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                      }
+                    }}
                     placeholder="611..."
                     className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono"
                   />
@@ -1269,10 +1275,11 @@ export const ProductsView: React.FC = () => {
                       });
                     }}
                     className="px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition shrink-0"
-                    title={lang === 'ar' ? 'مسح الباركود مباشرة من الهاتف' : 'Scanner le code-barres avec le téléphone'}
+                    title={lang === 'ar' ? 'مسح الباركود بالكاميرا أو دوشيت البلوتوث' : 'Scanner par caméra ou douchette Bluetooth'}
                   >
                     <Camera className="w-4 h-4" />
-                    <span>{lang === 'ar' ? 'مسح بالكاميرا' : 'Scanner'}</span>
+                    <Bluetooth className="w-3.5 h-3.5 opacity-90" />
+                    <span>{lang === 'ar' ? 'كاميرا / دوشيت' : 'Scanner'}</span>
                   </button>
                 </div>
               </div>

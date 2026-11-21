@@ -220,14 +220,18 @@ class SyncEngine {
             email: init.business.email || null,
             tax_enabled: init.business.taxEnabled || false,
             default_tax_rate: init.business.defaultTaxRate ?? 20,
+            scan_mode: init.business.scanMode || 'camera',
+            bt_scanner_name: init.business.btScannerName || null,
             updated_at: new Date().toISOString(),
           };
           let { error: bizErr } = await supabase.from('businesses').upsert(bizPayload);
-          if (bizErr && (bizErr.message?.includes('amount_in_words_enabled') || bizErr.message?.includes('invoice_color') || bizErr.message?.includes('logo_size'))) {
+          if (bizErr && (bizErr.message?.includes('amount_in_words_enabled') || bizErr.message?.includes('invoice_color') || bizErr.message?.includes('logo_size') || bizErr.message?.includes('scan_mode') || bizErr.message?.includes('bt_scanner_name'))) {
             const fb = { ...bizPayload };
             delete (fb as any).amount_in_words_enabled;
             delete (fb as any).invoice_color;
             delete (fb as any).logo_size;
+            delete (fb as any).scan_mode;
+            delete (fb as any).bt_scanner_name;
             const retry = await supabase.from('businesses').upsert(fb);
             bizErr = retry.error;
           }
@@ -1714,16 +1718,20 @@ class SyncEngine {
           email: business.email || null,
           tax_enabled: business.taxEnabled ?? false,
           default_tax_rate: business.defaultTaxRate ?? 20,
+          scan_mode: business.scanMode || 'camera',
+          bt_scanner_name: business.btScannerName || null,
           updated_at: new Date().toISOString(),
         };
 
         let { error } = await supabase.from('businesses').upsert(payload, { onConflict: 'id' });
-        if (error && (error.message?.includes('invoice_color') || error.message?.includes('logo_size') || error.message?.includes('amount_in_words_enabled'))) {
+        if (error && (error.message?.includes('invoice_color') || error.message?.includes('logo_size') || error.message?.includes('amount_in_words_enabled') || error.message?.includes('scan_mode') || error.message?.includes('bt_scanner_name'))) {
           console.warn('New settings columns missing in Supabase schema, retrying without them:', error.message);
           const fallbackPayload = { ...payload };
           delete (fallbackPayload as any).invoice_color;
           delete (fallbackPayload as any).logo_size;
           delete (fallbackPayload as any).amount_in_words_enabled;
+          delete (fallbackPayload as any).scan_mode;
+          delete (fallbackPayload as any).bt_scanner_name;
           const retry = await supabase.from('businesses').upsert(fallbackPayload, { onConflict: 'id' });
           error = retry.error;
         }

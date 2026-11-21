@@ -15,6 +15,13 @@ import { db } from '../services/db';
 import { getSupabase, isSupabaseConfigured } from '../services/supabase';
 import { syncEngine } from '../services/sync';
 import { decodeSizesFromDescription, getCartLineKey, sumSizesStock } from '../utils/productSizes';
+import {
+  bluetoothScannerService,
+  BtScannerStatus,
+  ConnectDouchetteResult,
+} from '../services/bluetoothScanner';
+
+export type BarcodeScanMode = 'camera' | 'douchette';
 
 export type AppView = 
   | 'dashboard' 
@@ -133,6 +140,11 @@ interface AppContextType {
   barcodeScanCallback: ((code: string) => void) | null;
   setBarcodeScanCallback: (cb: ((code: string) => void) | null) => void;
   openBarcodeScanner: (target?: 'pos' | 'product_search' | 'stock_check' | 'custom', callback?: (code: string) => void) => void;
+  preferredScanMode: BarcodeScanMode;
+  setPreferredScanMode: (mode: BarcodeScanMode) => void;
+  btScannerStatus: BtScannerStatus;
+  connectBtScanner: () => Promise<ConnectDouchetteResult>;
+  disconnectBtScanner: () => void;
 
   // Print settings
   printSettings: PrintSettings;
@@ -168,6 +180,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [lang, setLangState] = useState<Language>('ar');
 
   const [isDark, setIsDarkState] = useState<boolean>(false);
+
+  const [preferredScanMode, setPreferredScanModeState] = useState<BarcodeScanMode>('camera');
+  const [btScannerStatus, setBtScannerStatus] = useState<BtScannerStatus>(() => bluetoothScannerService.getStatus());
 
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline'>(
@@ -359,9 +374,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             email: remoteBiz.email || cleanEmail || '',
             taxEnabled: localBiz?.taxEnabled ?? (remoteBiz.tax_enabled ?? false),
             defaultTaxRate: Number(localBiz?.defaultTaxRate ?? remoteBiz.default_tax_rate ?? 20),
+            scanMode:
+              userMetadata?.scan_mode === 'douchette' || userMetadata?.scan_mode === 'camera'
+                ? userMetadata.scan_mode
+                : (remoteBiz.scan_mode === 'douchette' || remoteBiz.scan_mode === 'camera'
+                    ? remoteBiz.scan_mode
+                    : localBiz?.scanMode || 'camera'),
+            btScannerName:
+              userMetadata?.bt_scanner_name ?? remoteBiz.bt_scanner_name ?? localBiz?.btScannerName ?? '',
             created_at: remoteBiz.created_at || new Date().toISOString(),
             updated_at: remoteBiz.updated_at || new Date().toISOString(),
           };
+
+          if (restored.scanMode === 'douchette' || restored.scanMode === 'camera') {
+            setPreferredScanModeState(restored.scanMode);
+          }
+          if (restored.btScannerName) {
+            bluetoothScannerService.setSavedDeviceName(restored.btScannerName);
+          }
 
           db.saveBusiness(restored);
           // If local had a logo, stamp, or invoiceColor that was not in Supabase yet, push it up to Supabase immediately
@@ -475,6 +505,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (session.user.user_metadata?.theme === 'dark' || session.user.user_metadata?.theme === 'light') {
                 setIsDarkState(session.user.user_metadata.theme === 'dark');
               }
+              if (session.user.user_metadata?.scan_mode === 'douchette' || session.user.user_metadata?.scan_mode === 'camera') {
+                setPreferredScanModeState(session.user.user_metadata.scan_mode);
+              }
+              if (session.user.user_metadata?.bt_scanner_name) {
+                bluetoothScannerService.setSavedDeviceName(String(session.user.user_metadata.bt_scanner_name));
+              }
 
               // Check if account already completed onboarding in cloud/previous device
               const res = await resolveOnboardingStatusAndRestore(session.user.id, session.user.user_metadata, session.user.email);
@@ -548,6 +584,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (session.user.user_metadata?.theme === 'dark' || session.user.user_metadata?.theme === 'light') {
             setIsDarkState(session.user.user_metadata.theme === 'dark');
+          }
+          if (session.user.user_metadata?.scan_mode === 'douchette' || session.user.user_metadata?.scan_mode === 'camera') {
+            setPreferredScanModeState(session.user.user_metadata.scan_mode);
+          }
+          if (session.user.user_metadata?.bt_scanner_name) {
+            bluetoothScannerService.setSavedDeviceName(String(session.user.user_metadata.bt_scanner_name));
           }
 
           const res = await resolveOnboardingStatusAndRestore(session.user.id, session.user.user_metadata, session.user.email);
@@ -631,6 +673,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         if (data.user.user_metadata?.theme === 'dark' || data.user.user_metadata?.theme === 'light') {
           setIsDarkState(data.user.user_metadata.theme === 'dark');
+        }
+        if (data.user.user_metadata?.scan_mode === 'douchette' || data.user.user_metadata?.scan_mode === 'camera') {
+          setPreferredScanModeState(data.user.user_metadata.scan_mode);
+        }
+        if (data.user.user_metadata?.bt_scanner_name) {
+          bluetoothScannerService.setSavedDeviceName(String(data.user.user_metadata.bt_scanner_name));
         }
 
         // Resolve onboarding from cloud to see if this account already finished on PC or another phone
@@ -1283,6 +1331,97 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsBarcodeScannerOpen(true);
   }, []);
 
+  // Bluetooth Douchette status subscription & global HID capture lifecycle
+  useEffect(() => {
+    const unsub = bluetoothScannerService.subscribeStatus((status) => {
+      setBtScannerStatus(status);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      bluetoothScannerService.startHidListening();
+    } else {
+      bluetoothScannerService.stopHidListening();
+      bluetoothScannerService.disconnect();
+    }
+  }, [isAuthenticated]);
+
+  const setPreferredScanMode = useCallback((mode: BarcodeScanMode) => {
+    setPreferredScanModeState(mode);
+    if (mode === 'douchette') {
+      bluetoothScannerService.startHidListening();
+    }
+    setBusinessState(prev => {
+      const updated: Business = { ...prev, scanMode: mode, updated_at: new Date().toISOString() };
+      db.saveBusiness(updated);
+      if (isAuthenticated && !isDemoModeRef.current) {
+        syncEngine.saveBusinessEverywhere(updated).catch(() => {});
+      }
+      return updated;
+    });
+    if (isAuthenticated && !isDemoModeRef.current) {
+      const supabase = getSupabase();
+      if (supabase) {
+        supabase.auth.updateUser({ data: { scan_mode: mode } }).catch(() => {});
+      }
+    }
+  }, [isAuthenticated]);
+
+  const connectBtScanner = useCallback(async (): Promise<ConnectDouchetteResult> => {
+    const res = await bluetoothScannerService.connectBluetoothDouchette();
+    if (res.success) {
+      const savedName = res.deviceName || 'Douchette Bluetooth';
+      setPreferredScanModeState('douchette');
+      setBusinessState(prev => {
+        const updated: Business = {
+          ...prev,
+          scanMode: 'douchette',
+          btScannerName: savedName,
+          updated_at: new Date().toISOString(),
+        };
+        db.saveBusiness(updated);
+        if (isAuthenticated && !isDemoModeRef.current) {
+          syncEngine.saveBusinessEverywhere(updated).catch(() => {});
+        }
+        return updated;
+      });
+      if (isAuthenticated && !isDemoModeRef.current) {
+        const supabase = getSupabase();
+        if (supabase) {
+          supabase.auth
+            .updateUser({
+              data: {
+                scan_mode: 'douchette',
+                bt_scanner_name: savedName,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+    return res;
+  }, [isAuthenticated]);
+
+  const disconnectBtScanner = useCallback(() => {
+    bluetoothScannerService.disconnect();
+    setBusinessState(prev => {
+      const updated: Business = { ...prev, btScannerName: '', updated_at: new Date().toISOString() };
+      db.saveBusiness(updated);
+      if (isAuthenticated && !isDemoModeRef.current) {
+        syncEngine.saveBusinessEverywhere(updated).catch(() => {});
+      }
+      return updated;
+    });
+    if (isAuthenticated && !isDemoModeRef.current) {
+      const supabase = getSupabase();
+      if (supabase) {
+        supabase.auth.updateUser({ data: { bt_scanner_name: '' } }).catch(() => {});
+      }
+    }
+  }, [isAuthenticated]);
+
   // Print settings
   const [printSettings, setPrintSettingsState] = useState<PrintSettings>(() => db.getPrintSettings());
   const updatePrintSettings = (settings: PrintSettings) => {
@@ -1478,6 +1617,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         barcodeScanCallback,
         setBarcodeScanCallback,
         openBarcodeScanner,
+        preferredScanMode,
+        setPreferredScanMode,
+        btScannerStatus,
+        connectBtScanner,
+        disconnectBtScanner,
         printSettings,
         updatePrintSettings,
         dataVersion,
