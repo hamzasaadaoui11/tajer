@@ -41,7 +41,11 @@ import { db } from '../../services/db';
 import { syncEngine } from '../../services/sync';
 import { Category } from '../../types';
 import { thermalPrinterService } from '../../services/thermalPrinter';
-import { bluetoothScannerService } from '../../services/bluetoothScanner';
+import {
+  bluetoothScannerService,
+  handleBarcodeInputKeyDown,
+  normalizeBarcodeText,
+} from '../../services/bluetoothScanner';
 import { ThermalPrinterGuideModal } from '../common/ThermalPrinterGuideModal';
 import { CURRENT_APP_BUILD, forceFullCleanUpdate } from '../../services/appUpdater';
 
@@ -1868,9 +1872,10 @@ export const SettingsView: React.FC = () => {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const clean = btTestScanInput.trim();
+                    const clean = normalizeBarcodeText(btTestScanInput, { mapArabicLetters: true });
                     if (!clean) return;
                     const matched = db.getProductByBarcode(clean, business.id);
+                    setBtTestScanInput(clean);
                     setBtLastScanned({ code: clean, productName: matched?.name });
                   }}
                   className="flex gap-2"
@@ -1879,7 +1884,8 @@ export const SettingsView: React.FC = () => {
                     type="text"
                     data-douchette-capture="true"
                     value={btTestScanInput}
-                    onChange={(e) => setBtTestScanInput(e.target.value)}
+                    onKeyDown={(e) => handleBarcodeInputKeyDown(e, setBtTestScanInput)}
+                    onChange={(e) => setBtTestScanInput(normalizeBarcodeText(e.target.value, { mapArabicLetters: true }))}
                     placeholder={lang === 'ar' ? 'اضغط هنا ثم امسح الباركود بالدوشيت...' : 'Cliquez ici puis scannez avec la douchette...'}
                     className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono outline-hidden focus:ring-2 focus:ring-blue-500"
                   />
@@ -1890,6 +1896,12 @@ export const SettingsView: React.FC = () => {
                     {lang === 'ar' ? 'اختبار' : 'Tester'}
                   </button>
                 </form>
+
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {lang === 'ar'
+                    ? '✓ التصحيح التلقائي مفعّل للوحة المفاتيح الفرنسية (AZERTY) والعربية عند المسح بالدوشيت.'
+                    : '✓ Correction automatique des claviers AZERTY et Arabe activée.'}
+                </p>
 
                 {btLastScanned && (
                   <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs flex flex-wrap items-center justify-between gap-2 text-emerald-800 dark:text-emerald-200 font-bold">

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Search, 
   Barcode, 
@@ -28,7 +28,12 @@ import { useApp, CartItem } from '../../context/AppContext';
 import { db } from '../../services/db';
 import { PaymentMethod, Customer, Sale, Product } from '../../types';
 import { playBeep } from '../../services/barcode';
-import { bluetoothScannerService } from '../../services/bluetoothScanner';
+import {
+  bluetoothScannerService,
+  handleBarcodeInputKeyDown,
+  normalizeBarcodeText,
+  resolveHardwareBarcodeKey,
+} from '../../services/bluetoothScanner';
 import { formatMAD, formatUnit } from '../../i18n/locales';
 import { syncEngine } from '../../services/sync';
 import { ProductImageModal } from '../common/ProductImageModal';
@@ -173,6 +178,11 @@ export const POSView: React.FC = () => {
   const [barcodeInput, setBarcodeInput] = useState('');
   const [mobileTab, setMobileTab] = useState<'products' | 'cart'>('products');
   const [scanFeedback, setScanFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const searchBurstRef = useRef<{ buffer: string; lastTime: number; maxGap: number }>({
+    buffer: '',
+    lastTime: 0,
+    maxGap: 0,
+  });
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -198,7 +208,7 @@ export const POSView: React.FC = () => {
   const categories = useMemo(() => db.getCategories(business.id), [business.id, dataVersion]);
   const customers = useMemo(() => db.getCustomers(business.id), [business.id, dataVersion]);
 
-  // Filtered Products
+  // Filtered Products (supports AZERTY-garbled douchette input automatically)
   const filteredProducts = useMemo(() => {
     let result = products;
     if (selectedCategoryId !== 'all') {
@@ -206,8 +216,13 @@ export const POSView: React.FC = () => {
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
+      const normalizedBarcodeQ = normalizeBarcodeText(searchQuery, { mapArabicLetters: false }).toLowerCase();
       result = result.filter(
-        p => p.name.toLowerCase().includes(q) || p.barcode.includes(q) || (p.sku && p.sku.toLowerCase().includes(q))
+        p =>
+          p.name.toLowerCase().includes(q) ||
+          p.barcode.includes(q) ||
+          (normalizedBarcodeQ && p.barcode.toLowerCase().includes(normalizedBarcodeQ)) ||
+          (p.sku && (p.sku.toLowerCase().includes(q) || (normalizedBarcodeQ && p.sku.toLowerCase().includes(normalizedBarcodeQ))))
       );
     }
     return result;
@@ -242,7 +257,7 @@ export const POSView: React.FC = () => {
 
   // Process barcode lookup & cart addition (shared between direct input and Bluetooth douchette)
   const processScannedBarcode = (rawCode: string): boolean => {
-    const clean = rawCode.trim();
+    const clean = normalizeBarcodeText(rawCode, { mapArabicLetters: true });
     if (!clean) return false;
 
     const prod =
@@ -451,14 +466,49 @@ export const POSView: React.FC = () => {
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               onKeyDown={e => {
-                if (e.key === 'Enter' && searchQuery.trim()) {
-                  const exactMatch = db.getProductByBarcode(searchQuery.trim(), business.id);
-                  if (exactMatch) {
+                const now = Date.now();
+                const burst = searchBurstRef.current;
+
+                if (e.key === 'Enter') {
+                  if (burst.buffer.length >= 4 && burst.maxGap <= 90 && now - burst.lastTime <= 180) {
                     e.preventDefault();
-                    if (processScannedBarcode(searchQuery.trim())) {
-                      setSearchQuery('');
+                    const decoded = normalizeBarcodeText(burst.buffer, { mapArabicLetters: true });
+                    searchBurstRef.current = { buffer: '', lastTime: 0, maxGap: 0 };
+                    processScannedBarcode(decoded);
+                    setSearchQuery('');
+                    return;
+                  }
+                  searchBurstRef.current = { buffer: '', lastTime: 0, maxGap: 0 };
+
+                  if (searchQuery.trim()) {
+                    const normalized = normalizeBarcodeText(searchQuery.trim(), { mapArabicLetters: false });
+                    const exactMatch =
+                      db.getProductByBarcode(searchQuery.trim(), business.id) ||
+                      (normalized ? db.getProductByBarcode(normalized, business.id) : undefined);
+                    if (exactMatch) {
+                      e.preventDefault();
+                      if (processScannedBarcode(normalized || searchQuery.trim())) {
+                        setSearchQuery('');
+                      }
                     }
                   }
+                  return;
+                }
+
+                const resolved = resolveHardwareBarcodeKey(e);
+                if (resolved) {
+                  const gap = burst.lastTime > 0 ? now - burst.lastTime : 0;
+                  if (burst.lastTime > 0 && gap > 110) {
+                    searchBurstRef.current = { buffer: resolved, lastTime: now, maxGap: 0 };
+                  } else {
+                    searchBurstRef.current = {
+                      buffer: burst.buffer + resolved,
+                      lastTime: now,
+                      maxGap: Math.max(burst.maxGap, gap),
+                    };
+                  }
+                } else if (e.key === 'Backspace' || e.key === 'Delete') {
+                  searchBurstRef.current = { buffer: '', lastTime: 0, maxGap: 0 };
                 }
               }}
               placeholder={lang === 'ar' ? 'ابحث عن سلعة بالاسم أو الرمز...' : 'Rechercher un produit...'}
@@ -480,7 +530,8 @@ export const POSView: React.FC = () => {
             <input
               type="text"
               value={barcodeInput}
-              onChange={e => setBarcodeInput(e.target.value)}
+              onKeyDown={e => handleBarcodeInputKeyDown(e, setBarcodeInput)}
+              onChange={e => setBarcodeInput(normalizeBarcodeText(e.target.value, { mapArabicLetters: true }))}
               placeholder={lang === 'ar' ? 'الباركود...' : 'Code-barres...'}
               className="w-28 xl:w-32 h-10 px-3 rounded-2xl bg-white dark:bg-slate-800 text-xs leading-normal font-mono border border-slate-200/80 dark:border-slate-700 shadow-xs outline-hidden focus:ring-2 focus:ring-teal-500"
             />

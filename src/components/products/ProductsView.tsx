@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Package, 
   Plus, 
@@ -31,6 +31,11 @@ import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
 import { Product, ProductSize, StockAdjustment } from '../../types';
 import { generateRandomBarcode } from '../../services/barcode';
+import {
+  handleBarcodeInputKeyDown,
+  normalizeBarcodeText,
+  resolveHardwareBarcodeKey,
+} from '../../services/bluetoothScanner';
 import { formatMAD, formatUnit } from '../../i18n/locales';
 import { generateSeedData } from '../../services/seed';
 import { syncEngine } from '../../services/sync';
@@ -63,6 +68,11 @@ export const ProductsView: React.FC = () => {
   const { business, branch, user, formatCurrency, refreshData, dataVersion, lang, openBarcodeScanner } = useApp();
 
   const [search, setSearch] = useState('');
+  const searchBurstRef = useRef<{ buffer: string; lastTime: number; maxGap: number }>({
+    buffer: '',
+    lastTime: 0,
+    maxGap: 0,
+  });
   const [selectedCat, setSelectedCat] = useState('all');
   const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'out'>('all');
   const [viewMode, setViewMode] = useState<'auto' | 'cards' | 'table'>('auto');
@@ -133,8 +143,14 @@ export const ProductsView: React.FC = () => {
 
   // Filtered List
   const filteredProducts = useMemo(() => {
+    const q = search.toLowerCase();
+    const normalizedBarcodeQ = normalizeBarcodeText(search, { mapArabicLetters: false }).toLowerCase();
     return products.filter(p => {
-      const matchSearch = !search || p.name.toLowerCase().includes(search.toLowerCase()) || p.barcode.includes(search);
+      const matchSearch =
+        !search ||
+        p.name.toLowerCase().includes(q) ||
+        p.barcode.includes(search) ||
+        (normalizedBarcodeQ && p.barcode.toLowerCase().includes(normalizedBarcodeQ));
       const matchCat = selectedCat === 'all' || p.category_id === selectedCat;
       const matchStock = 
         stockFilter === 'all' ||
@@ -679,6 +695,44 @@ export const ProductsView: React.FC = () => {
             type="text"
             value={search}
             onChange={e => setSearch(e.target.value)}
+            onKeyDown={e => {
+              const now = Date.now();
+              const burst = searchBurstRef.current;
+
+              if (e.key === 'Enter') {
+                if (burst.buffer.length >= 4 && burst.maxGap <= 90 && now - burst.lastTime <= 180) {
+                  e.preventDefault();
+                  const decoded = normalizeBarcodeText(burst.buffer, { mapArabicLetters: true });
+                  searchBurstRef.current = { buffer: '', lastTime: 0, maxGap: 0 };
+                  setSearch(decoded);
+                  return;
+                }
+                searchBurstRef.current = { buffer: '', lastTime: 0, maxGap: 0 };
+                if (search.trim()) {
+                  const normalized = normalizeBarcodeText(search, { mapArabicLetters: false });
+                  if (normalized && normalized !== search.trim()) {
+                    setSearch(normalized);
+                  }
+                }
+                return;
+              }
+
+              const resolved = resolveHardwareBarcodeKey(e);
+              if (resolved) {
+                const gap = burst.lastTime > 0 ? now - burst.lastTime : 0;
+                if (burst.lastTime > 0 && gap > 110) {
+                  searchBurstRef.current = { buffer: resolved, lastTime: now, maxGap: 0 };
+                } else {
+                  searchBurstRef.current = {
+                    buffer: burst.buffer + resolved,
+                    lastTime: now,
+                    maxGap: Math.max(burst.maxGap, gap),
+                  };
+                }
+              } else if (e.key === 'Backspace' || e.key === 'Delete') {
+                searchBurstRef.current = { buffer: '', lastTime: 0, maxGap: 0 };
+              }
+            }}
             placeholder={lang === 'ar' ? 'بحث باسم السلعة أو الباركود' : 'Rechercher par nom ou code-barres...'}
             className="w-full ps-9 pe-9 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs outline-hidden focus:ring-2 focus:ring-teal-500"
           />
@@ -1258,11 +1312,13 @@ export const ProductsView: React.FC = () => {
                   <input
                     type="text"
                     value={barcode}
-                    onChange={e => setBarcode(e.target.value)}
+                    onChange={e => setBarcode(normalizeBarcodeText(e.target.value, { mapArabicLetters: true }))}
                     onKeyDown={e => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
+                        return;
                       }
+                      handleBarcodeInputKeyDown(e, setBarcode);
                     }}
                     placeholder="611..."
                     className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono"

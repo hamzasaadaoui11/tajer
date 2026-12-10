@@ -19,7 +19,11 @@ import {
 import { useApp, BarcodeScanMode } from '../../context/AppContext';
 import { playBeep } from '../../services/barcode';
 import { db } from '../../services/db';
-import { bluetoothScannerService } from '../../services/bluetoothScanner';
+import {
+  bluetoothScannerService,
+  handleBarcodeInputKeyDown,
+  normalizeBarcodeText,
+} from '../../services/bluetoothScanner';
 import { BrowserMultiFormatReader, BarcodeFormat, DecodeHintType } from '@zxing/library';
 
 // Setup ZXing Hints for ultrafast barcode scanning focusing on retail/product EANs
@@ -97,7 +101,7 @@ export const BarcodeScannerModal: React.FC = () => {
   };
 
   const handleBarcodeFound = (barcode: string) => {
-    const clean = barcode.trim();
+    const clean = normalizeBarcodeText(barcode, { mapArabicLetters: true });
     if (!clean) return;
 
     playBeep();
@@ -614,8 +618,8 @@ export const BarcodeScannerModal: React.FC = () => {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (douchetteInput.trim()) {
-                      const code = douchetteInput.trim();
+                    const code = normalizeBarcodeText(douchetteInput, { mapArabicLetters: true });
+                    if (code) {
                       setDouchetteInput('');
                       handleBarcodeFound(code);
                     }
@@ -630,7 +634,8 @@ export const BarcodeScannerModal: React.FC = () => {
                     type="text"
                     data-douchette-capture="true"
                     value={douchetteInput}
-                    onChange={(e) => setDouchetteInput(e.target.value)}
+                    onKeyDown={(e) => handleBarcodeInputKeyDown(e, setDouchetteInput)}
+                    onChange={(e) => setDouchetteInput(normalizeBarcodeText(e.target.value, { mapArabicLetters: true }))}
                     placeholder={lang === 'ar' ? 'وجّه الدوشيت نحو الباركود واضغط للماسح...' : 'Scannez le code-barres avec votre douchette...'}
                     className="w-full px-3.5 py-3 rounded-xl border-2 border-dashed border-blue-400 dark:border-blue-600 bg-white dark:bg-slate-950 text-xs font-mono font-bold text-center text-slate-900 dark:text-white focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 outline-hidden"
                     autoFocus
@@ -639,8 +644,8 @@ export const BarcodeScannerModal: React.FC = () => {
 
                 <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   {lang === 'ar'
-                    ? '💡 ملاحظة: أغلب أجهزة الدوشيت بلوتوث (HID) تشتغل مباشرة بمجرد ربطها في إعدادات البلوتوث للهاتف أو الحاسوب. هذا الخيار محفوظ لحسابك كوضع افتراضي.'
-                    : '💡 Astuce : La majorité des douchettes Bluetooth (HID) fonctionnent immédiatement une fois jumelées dans les réglages Bluetooth de votre appareil.'}
+                    ? '💡 ملاحظة: يدعم التطبيق التصحيح التلقائي للوحة المفاتيح الفرنسية (AZERTY) والعربية حتى لا تظهر رموز غريبة مكان الأرقام عند المسح بالدوشيت.'
+                    : '💡 Astuce : Correction automatique des claviers AZERTY / Arabe intégrée pour éviter les caractères erronés lors du scan.'}
                 </div>
               </div>
             </div>
@@ -786,7 +791,8 @@ export const BarcodeScannerModal: React.FC = () => {
             <input
               type="text"
               value={manualCode}
-              onChange={e => setManualCode(e.target.value)}
+              onKeyDown={e => handleBarcodeInputKeyDown(e, setManualCode)}
+              onChange={e => setManualCode(normalizeBarcodeText(e.target.value, { mapArabicLetters: true }))}
               placeholder={lang === 'ar' ? 'أو أدخل رقم الباركود يدوياً...' : 'Ou entrez le code-barres manuellement...'}
               className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono focus:ring-2 focus:ring-teal-500 outline-hidden text-slate-900 dark:text-white"
             />

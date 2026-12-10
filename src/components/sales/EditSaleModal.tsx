@@ -19,6 +19,7 @@ import { db } from '../../services/db';
 import { Sale, SaleItem, Product, PaymentMethod } from '../../types';
 import { syncEngine } from '../../services/sync';
 import { getCartLineKey } from '../../utils/productSizes';
+import { normalizeBarcodeText } from '../../services/bluetoothScanner';
 
 interface EditSaleModalProps {
   sale: Sale;
@@ -49,10 +50,11 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
   const filteredProducts = useMemo(() => {
     if (!productSearch.trim()) return [];
     const q = productSearch.toLowerCase();
+    const normalizedBarcodeQ = normalizeBarcodeText(productSearch, { mapArabicLetters: false }).toLowerCase();
     return products.filter(p => 
       p.name.toLowerCase().includes(q) || 
-      (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-      (p.sku && p.sku.toLowerCase().includes(q))
+      (p.barcode && (p.barcode.toLowerCase().includes(q) || (normalizedBarcodeQ && p.barcode.toLowerCase().includes(normalizedBarcodeQ)))) ||
+      (p.sku && (p.sku.toLowerCase().includes(q) || (normalizedBarcodeQ && p.sku.toLowerCase().includes(normalizedBarcodeQ))))
     ).slice(0, 10);
   }, [products, productSearch]);
 
