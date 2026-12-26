@@ -4,9 +4,7 @@
  */
 
 // Permanent hardcoded blocked list requested by admin
-const HARDCODED_BLOCKED_EMAILS: string[] = [
-  'mattrit2026@gmail.com',
-];
+const HARDCODED_BLOCKED_EMAILS: string[] = [];
 
 export interface BlockReason {
   ar: string;
