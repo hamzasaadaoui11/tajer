@@ -11,6 +11,7 @@ import { DebtsView } from './components/debts/DebtsView';
 import { CashView } from './components/cash/CashView';
 import { ExpensesView } from './components/expenses/ExpensesView';
 import { SalesView } from './components/sales/SalesView';
+import { DeliveriesView } from './components/deliveries/DeliveriesView';
 import { PurchasesView } from './components/purchases/PurchasesView';
 import { ContactsView } from './components/contacts/ContactsView';
 import { ReportsView } from './components/reports/ReportsView';
@@ -92,6 +93,7 @@ const AppContent: React.FC = () => {
           {currentView === 'cash' && <CashView />}
           {currentView === 'expenses' && <ExpensesView />}
           {currentView === 'sales' && <SalesView />}
+          {currentView === 'deliveries' && <DeliveriesView />}
           {currentView === 'purchases' && <PurchasesView />}
           {currentView === 'customers' && <ContactsView key="customers" initialType="customers" />}
           {currentView === 'suppliers' && <ContactsView key="suppliers" initialType="suppliers" />}

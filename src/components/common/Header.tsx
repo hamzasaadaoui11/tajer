@@ -51,6 +51,7 @@ export const Header: React.FC = () => {
       products: isAr ? 'إدارة السلع والمخزون' : 'Produits & Stock',
       stock: isAr ? 'جرد وتنبيهات المخزون' : 'Gestion du Stock',
       sales: t('salesHistory'),
+      deliveries: isAr ? 'تتبع التوصيل والمرتجعات' : 'Suivi des Livraisons',
       purchases: t('purchasesTitle'),
       customers: t('navCustomers'),
       suppliers: t('suppliersTitle'),

@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   ShoppingCart,
   Package,
+  PackageCheck,
   ShoppingBag,
   Truck,
   Users,
@@ -30,6 +31,7 @@ export const Sidebar: React.FC = () => {
         { id: 'dashboard', label: t('navHome'), icon: LayoutDashboard },
         { id: 'pos', label: isAr ? 'نقطة البيع (POS)' : 'Caisse POS', icon: ShoppingCart, badge: cart.length },
         { id: 'sales', label: t('salesHistory'), icon: ShoppingBag },
+        { id: 'deliveries', label: isAr ? 'تتبع التوصيل' : 'Suivi des Livraisons', icon: PackageCheck },
       ],
     },
     {

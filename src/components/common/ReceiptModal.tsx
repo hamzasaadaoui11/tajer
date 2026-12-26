@@ -213,6 +213,7 @@ export const ReceiptModal: React.FC = () => {
   const activeLogoSize = business.logoSize || 85;
 
   const [paperFormat, setPaperFormat] = useState<'80mm' | '58mm' | 'A4'>(printSettings.paperSize || '80mm');
+  const [thermalHeightMm, setThermalHeightMm] = useState<number>(100);
   const [copied, setCopied] = useState(false);
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const [a4Scale, setA4Scale] = useState(0.45);
@@ -313,16 +314,120 @@ export const ReceiptModal: React.FC = () => {
     };
   }, [paperFormat]);
 
+  // Dynamically measure exact thermal receipt content height in millimeters
+  // so printers stop right after the last printed line with no blank trailing paper.
+  useEffect(() => {
+    if (paperFormat === 'A4' || !activeSaleReceipt) return;
+    const measureThermalHeight = () => {
+      const el = document.getElementById('printable-receipt');
+      if (!el) return;
+      const pxHeight = Math.max(el.scrollHeight || 0, Math.ceil(el.getBoundingClientRect().height || 0));
+      if (pxHeight > 0) {
+        // Convert CSS px (96 DPI) to mm + small 4mm bottom cut margin
+        const mm = Math.max(40, Math.ceil((pxHeight * 25.4) / 96) + 4);
+        setThermalHeightMm(mm);
+      }
+    };
+    measureThermalHeight();
+    const t1 = setTimeout(measureThermalHeight, 60);
+    const t2 = setTimeout(measureThermalHeight, 300);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(measureThermalHeight).catch(() => {});
+    }
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [paperFormat, activeSaleReceipt, lang, business]);
+
   if (!activeSaleReceipt) return null;
 
-  const handlePrint = () => {
-    try {
-      const printContent = document.getElementById('printable-receipt');
-      if (!printContent) {
-        window.print();
-        return;
-      }
+  const measureLiveThermalHeightMm = (el: HTMLElement | null): number => {
+    if (!el) return thermalHeightMm;
+    const pxHeight = Math.max(el.scrollHeight || 0, Math.ceil(el.getBoundingClientRect().height || 0));
+    if (pxHeight <= 0) return thermalHeightMm;
+    return Math.max(40, Math.ceil((pxHeight * 25.4) / 96) + 4);
+  };
 
+  const runDirectWindowPrint = (targetHeightMm: number) => {
+    const isThermal = paperFormat !== 'A4';
+    const widthVal = paperFormat === '58mm' ? '58mm' : paperFormat === '80mm' ? '80mm' : '210mm';
+    const pageStyleId = 'tajer-dynamic-print-page-style';
+    document.getElementById(pageStyleId)?.remove();
+
+    const styleEl = document.createElement('style');
+    styleEl.id = pageStyleId;
+    styleEl.textContent = isThermal
+      ? `
+        @page {
+          size: ${widthVal} ${targetHeightMm}mm;
+          margin: 0 !important;
+        }
+        @media print {
+          html, body, #root {
+            width: ${widthVal} !important;
+            height: ${targetHeightMm}mm !important;
+            max-height: ${targetHeightMm}mm !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            background: #ffffff !important;
+          }
+          #printable-receipt {
+            position: fixed !important;
+            left: 0 !important;
+            right: 0 !important;
+            top: 0 !important;
+            bottom: auto !important;
+            width: ${widthVal} !important;
+            max-width: ${widthVal} !important;
+            height: auto !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: ${paperFormat === '58mm' ? '2mm' : '3mm'} !important;
+            box-shadow: none !important;
+            border: none !important;
+            transform: none !important;
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+            page-break-after: avoid !important;
+          }
+        }
+      `
+      : `
+        @page {
+          size: A4 portrait;
+          margin: 0 !important;
+        }
+      `;
+    document.head.appendChild(styleEl);
+
+    const cleanup = () => {
+      document.getElementById(pageStyleId)?.remove();
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    setTimeout(cleanup, 3000);
+  };
+
+  const handlePrint = () => {
+    const printContent = document.getElementById('printable-receipt');
+    if (!printContent) {
+      window.print();
+      return;
+    }
+
+    const isThermal = paperFormat !== 'A4';
+    const widthVal = paperFormat === '58mm' ? '58mm' : paperFormat === '80mm' ? '80mm' : '210mm';
+    const thermalPadding = paperFormat === '80mm' ? '3mm 3.5mm' : '2.5mm';
+    const measuredHeightMm = isThermal ? measureLiveThermalHeightMm(printContent) : 297;
+    if (isThermal) {
+      setThermalHeightMm(measuredHeightMm);
+    }
+
+    try {
       // Clone node to strip inline transform / scale from screen preview
       const cloned = printContent.cloneNode(true) as HTMLElement;
       cloned.style.transform = 'none';
@@ -348,39 +453,34 @@ export const ReceiptModal: React.FC = () => {
         cloned.style.justifyContent = 'space-between';
         cloned.style.background = '#ffffff';
       } else {
-        const widthVal = paperFormat === '58mm' ? '58mm' : '80mm';
         cloned.style.width = widthVal;
         cloned.style.maxWidth = widthVal;
-        cloned.style.minHeight = 'auto';
+        cloned.style.minHeight = '0';
         cloned.style.height = 'auto';
-        cloned.style.padding = paperFormat === '80mm' ? '4mm' : '3mm';
+        cloned.style.padding = thermalPadding;
         cloned.style.display = 'block';
         cloned.style.background = '#ffffff';
       }
 
       const newWin = window.open('', '_blank');
       if (!newWin) {
-        const alertMsg = lang === 'ar' 
-          ? '⚠️ يرجى تفعيل "السماح بالنوافذ المنبثقة" (Popups) في متصفحك لفتح الفاتورة في صفحة جديدة صالحة للطباعة.'
-          : lang === 'fr'
-          ? '⚠️ Veuillez activer les fenêtres surgissantes (Popups) dans votre navigateur pour ouvrir la facture sur une nouvelle page imprimable.'
-          : '⚠️ Please enable popups in your browser to open and print the invoice.';
-        alert(alertMsg);
-        window.print();
+        runDirectWindowPrint(measuredHeightMm);
         return;
       }
 
-      // Extract all compiled rules from document.styleSheets
+      // Extract compiled rules from document.styleSheets, skipping parent @page overrides
       let allCssRules = '';
       try {
         for (const sheet of Array.from(document.styleSheets)) {
           try {
             if (sheet.cssRules) {
               for (const rule of Array.from(sheet.cssRules)) {
-                allCssRules += rule.cssText + '\n';
+                const text = rule.cssText || '';
+                if (/^\s*@page\b/i.test(text)) continue;
+                allCssRules += text + '\n';
               }
             }
-          } catch (e) {
+          } catch {
             if (sheet.href) {
               allCssRules += `@import url("${sheet.href}");\n`;
             }
@@ -390,7 +490,8 @@ export const ReceiptModal: React.FC = () => {
         console.warn('Could not extract styleSheets', e);
       }
 
-      const headTags = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))
+      // Copy only external font/CSS links (not inline modal <style> tags that may conflict)
+      const headLinks = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
         .map(el => el.outerHTML)
         .join('\n');
 
@@ -404,7 +505,7 @@ export const ReceiptModal: React.FC = () => {
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    ${headTags}
+    ${headLinks}
     <style>
       ${allCssRules}
     </style>
@@ -423,37 +524,40 @@ export const ReceiptModal: React.FC = () => {
         padding: 0 !important;
         background: #ffffff !important;
       }
-      @page {
-        size: ${paperFormat === 'A4' ? 'A4 portrait' : paperFormat === '80mm' ? '80mm auto' : '58mm auto'};
-        margin: 0 !important;
-      }
       @media print {
         .no-print {
           display: none !important;
         }
-        html, body, #printable-receipt, #printable-receipt * {
-          font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif !important;
-        }
+        html, body {
           margin: 0 !important;
           padding: 0 !important;
           background: #ffffff !important;
-          width: ${paperFormat === 'A4' ? '210mm' : paperFormat === '80mm' ? '80mm' : '58mm'} !important;
+          width: ${widthVal} !important;
+          height: auto !important;
+          min-height: 0 !important;
+          overflow: hidden !important;
+        }
+        html, body, #printable-receipt, #printable-receipt * {
+          font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif !important;
         }
         #printable-receipt {
-          width: ${paperFormat === 'A4' ? '210mm' : paperFormat === '80mm' ? '80mm' : '58mm'} !important;
-          max-width: ${paperFormat === 'A4' ? '210mm' : paperFormat === '80mm' ? '80mm' : '58mm'} !important;
-          min-height: ${paperFormat === 'A4' ? '297mm' : 'auto'} !important;
-          height: ${paperFormat === 'A4' ? '297mm' : 'auto'} !important;
-          padding: ${paperFormat === 'A4' ? '14mm 16mm' : paperFormat === '80mm' ? '4mm' : '3mm'} !important;
-          display: ${paperFormat === 'A4' ? 'flex' : 'block'} !important;
-          flex-direction: ${paperFormat === 'A4' ? 'column' : 'initial'} !important;
-          justify-content: ${paperFormat === 'A4' ? 'space-between' : 'initial'} !important;
+          position: static !important;
+          width: ${widthVal} !important;
+          max-width: ${widthVal} !important;
+          min-height: ${isThermal ? '0' : '297mm'} !important;
+          height: ${isThermal ? 'auto' : '297mm'} !important;
+          padding: ${isThermal ? thermalPadding : '14mm 16mm'} !important;
+          display: ${isThermal ? 'block' : 'flex'} !important;
+          flex-direction: ${isThermal ? 'initial' : 'column'} !important;
+          justify-content: ${isThermal ? 'initial' : 'space-between'} !important;
           box-shadow: none !important;
           border: none !important;
-          margin: 0 auto !important;
+          margin: 0 !important;
           background: #ffffff !important;
           box-sizing: border-box !important;
+          break-inside: avoid !important;
           page-break-inside: avoid !important;
+          page-break-after: avoid !important;
         }
       }
       @media screen {
@@ -507,26 +611,29 @@ export const ReceiptModal: React.FC = () => {
           box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12) !important;
           border: 1px solid #cbd5e1 !important;
           border-radius: 2px;
-          padding: ${paperFormat === 'A4' ? '14mm 16mm' : paperFormat === '80mm' ? '4mm' : '3mm'} !important;
-          width: ${paperFormat === 'A4' ? '210mm' : paperFormat === '80mm' ? '80mm' : '58mm'} !important;
-          min-height: ${paperFormat === 'A4' ? '297mm' : 'auto'} !important;
-          height: ${paperFormat === 'A4' ? '297mm' : 'auto'} !important;
-          display: ${paperFormat === 'A4' ? 'flex' : 'block'} !important;
-          flex-direction: ${paperFormat === 'A4' ? 'column' : 'initial'} !important;
-          justify-content: ${paperFormat === 'A4' ? 'space-between' : 'initial'} !important;
+          padding: ${isThermal ? thermalPadding : '14mm 16mm'} !important;
+          width: ${widthVal} !important;
+          min-height: ${isThermal ? '0' : '297mm'} !important;
+          height: ${isThermal ? 'auto' : '297mm'} !important;
+          display: ${isThermal ? 'block' : 'flex'} !important;
+          flex-direction: ${isThermal ? 'initial' : 'column'} !important;
+          justify-content: ${isThermal ? 'initial' : 'space-between'} !important;
           box-sizing: border-box !important;
         }
       }
       #printable-receipt {
         transform: none !important;
-        position: relative !important;
-        top: 0 !important;
-        left: 0 !important;
         box-sizing: border-box !important;
       }
       table {
         width: 100% !important;
         border-collapse: collapse !important;
+      }
+    </style>
+    <style id="tajer-page-size">
+      @page {
+        size: ${isThermal ? `${widthVal} ${measuredHeightMm}mm` : 'A4 portrait'};
+        margin: 0mm !important;
       }
     </style>
   </head>
@@ -544,16 +651,36 @@ export const ReceiptModal: React.FC = () => {
     </div>
     ${cloned.outerHTML}
     <script>
+      var IS_THERMAL = ${isThermal ? 'true' : 'false'};
+      var WIDTH_VAL = ${JSON.stringify(widthVal)};
+      function syncThermalPageSize() {
+        if (!IS_THERMAL) return;
+        var el = document.getElementById('printable-receipt');
+        if (!el) return;
+        var pxHeight = Math.max(el.scrollHeight || 0, Math.ceil(el.getBoundingClientRect().height || 0));
+        if (pxHeight <= 0) return;
+        var heightMm = Math.max(40, Math.ceil((pxHeight * 25.4) / 96) + 4);
+        var styleTag = document.getElementById('tajer-page-size');
+        if (styleTag) {
+          styleTag.textContent =
+            '@page { size: ' + WIDTH_VAL + ' ' + heightMm + 'mm; margin: 0mm !important; }' +
+            ' @media print { html, body { width: ' + WIDTH_VAL + ' !important; height: ' + heightMm + 'mm !important; max-height: ' + heightMm + 'mm !important; min-height: 0 !important; overflow: hidden !important; } }';
+        }
+      }
       function triggerPrint() {
+        syncThermalPageSize();
         window.print();
       }
+      window.addEventListener('beforeprint', syncThermalPageSize);
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(function() {
-          setTimeout(triggerPrint, 300);
+          syncThermalPageSize();
+          setTimeout(triggerPrint, 250);
         });
       } else {
         window.onload = function() {
-          setTimeout(triggerPrint, 500);
+          syncThermalPageSize();
+          setTimeout(triggerPrint, 450);
         };
       }
       window.onafterprint = function() {
@@ -566,8 +693,8 @@ export const ReceiptModal: React.FC = () => {
 </html>`);
       newWin.document.close();
     } catch (e) {
-      console.error('Window print error, falling back to window.print()', e);
-      window.print();
+      console.error('Window print error, falling back to direct window.print()', e);
+      runDirectWindowPrint(measuredHeightMm);
     }
   };
 
@@ -595,7 +722,21 @@ export const ReceiptModal: React.FC = () => {
     >
       {/* Injected Print Stylesheet for Thermal and Standard A4 */}
       <style>{`
+        @page {
+          size: ${paperFormat === '58mm' ? `58mm ${thermalHeightMm}mm` : paperFormat === '80mm' ? `80mm ${thermalHeightMm}mm` : 'A4 portrait'};
+          margin: 0 !important;
+        }
         @media print {
+          html, body, #root {
+            width: ${paperFormat === '58mm' ? '58mm' : paperFormat === '80mm' ? '80mm' : '210mm'} !important;
+            height: ${paperFormat === 'A4' ? '297mm' : `${thermalHeightMm}mm`} !important;
+            max-height: ${paperFormat === 'A4' ? 'none' : `${thermalHeightMm}mm`} !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            background: #ffffff !important;
+          }
           body * {
             visibility: hidden !important;
           }
@@ -603,24 +744,26 @@ export const ReceiptModal: React.FC = () => {
             visibility: visible !important;
           }
           #printable-receipt {
-            position: absolute !important;
+            position: fixed !important;
             left: 0 !important;
+            right: 0 !important;
             top: 0 !important;
+            bottom: auto !important;
             transform: none !important;
             width: ${paperFormat === '58mm' ? '58mm' : paperFormat === '80mm' ? '80mm' : '210mm'} !important;
             max-width: ${paperFormat === '58mm' ? '58mm' : paperFormat === '80mm' ? '80mm' : '210mm'} !important;
-            min-height: ${paperFormat === 'A4' ? '297mm' : 'auto'} !important;
+            min-height: ${paperFormat === 'A4' ? '297mm' : '0'} !important;
+            height: ${paperFormat === 'A4' ? '297mm' : 'auto'} !important;
             margin: 0 !important;
-            padding: ${paperFormat === 'A4' ? '15mm' : '2mm'} !important;
+            padding: ${paperFormat === 'A4' ? '15mm' : paperFormat === '58mm' ? '2mm' : '3mm'} !important;
             background: #ffffff !important;
             color: #000000 !important;
             box-shadow: none !important;
             border: none !important;
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+            page-break-after: avoid !important;
             font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif !important;
-          }
-          @page {
-            size: ${paperFormat === '58mm' ? '58mm 210mm' : paperFormat === '80mm' ? '80mm 297mm' : 'A4'};
-            margin: 0 !important;
           }
         }
       `}</style>

@@ -381,3 +381,6 @@ export interface PrintSettings {
   footerNotes: string;
   copies: number;
 }
+
+export * from './delivery';
+

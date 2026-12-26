@@ -581,6 +581,8 @@ class BluetoothScannerService {
    */
   public startHidListening(): void {
     if (typeof window === 'undefined') return;
+    const prevListening = this.hidListening;
+    const prevMode = this.mode;
     if (!this.isHidWindowListenerBound) {
       window.addEventListener('keydown', this.handleWindowKeyDown, true);
       this.isHidWindowListenerBound = true;
@@ -589,10 +591,14 @@ class BluetoothScannerService {
     if (this.mode === 'none') {
       this.mode = 'hid';
     }
-    this.notifyStatus();
+    if (!prevListening || prevMode !== this.mode) {
+      this.notifyStatus();
+    }
   }
 
   public stopHidListening(): void {
+    const prevListening = this.hidListening;
+    const prevMode = this.mode;
     if (typeof window !== 'undefined' && this.isHidWindowListenerBound) {
       window.removeEventListener('keydown', this.handleWindowKeyDown, true);
       this.isHidWindowListenerBound = false;
@@ -602,7 +608,9 @@ class BluetoothScannerService {
     if (this.mode === 'hid') {
       this.mode = this.connectedDevice?.gatt?.connected ? 'ble' : 'none';
     }
-    this.notifyStatus();
+    if (prevListening || prevMode !== this.mode) {
+      this.notifyStatus();
+    }
   }
 
   private resetHidBuffer(): void {

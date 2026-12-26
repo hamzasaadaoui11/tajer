@@ -71,8 +71,7 @@
 /* Thermal and standard printing rules */
 @media print {
   @page {
-    size: A4 portrait;
-    margin: 10mm 12mm;
+    margin: 0;
   }
 
   /* Reset body and html */
@@ -108,9 +107,9 @@
     border: none !important;
     box-shadow: none !important;
     transform: none !important;
-    width: 100% !important;
+    width: auto !important;
     height: auto !important;
-    min-height: auto !important;
+    min-height: 0 !important;
   }
 
   /* Hide modal buttons, headers, and navigation */

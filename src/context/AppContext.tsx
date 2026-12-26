@@ -29,6 +29,7 @@ export type AppView =
   | 'products' 
   | 'stock' 
   | 'sales' 
+  | 'deliveries'
   | 'purchases' 
   | 'customers' 
   | 'suppliers' 
@@ -193,7 +194,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const parseHash = (): AppView => {
     const hash = window.location.hash.replace(/^#\/?/, '');
     const validViews: AppView[] = [
-      'dashboard', 'pos', 'products', 'stock', 'sales', 'purchases',
+      'dashboard', 'pos', 'products', 'stock', 'sales', 'deliveries', 'purchases',
       'customers', 'suppliers', 'debts', 'expenses', 'cash', 'reports',
       'users', 'branches', 'settings', 'onboarding'
     ];

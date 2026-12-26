@@ -3,6 +3,7 @@ import {
   LayoutDashboard, 
   ShoppingCart, 
   Package, 
+  PackageCheck,
   Users, 
   Menu, 
   ShoppingBag, 
@@ -33,6 +34,7 @@ export const BottomNav: React.FC = () => {
 
   const moreItems: { id: AppView; label: string; icon: React.FC<{ className?: string }> }[] = [
     { id: 'sales', label: t('salesHistory'), icon: ShoppingBag },
+    { id: 'deliveries', label: lang === 'ar' ? 'تتبع التوصيل' : 'Suivi des Livraisons', icon: PackageCheck },
     { id: 'purchases', label: t('purchasesTitle'), icon: Truck },
     { id: 'debts', label: t('debtsTitle'), icon: CreditCard },
     { id: 'cash', label: t('cashTitle'), icon: Wallet },
