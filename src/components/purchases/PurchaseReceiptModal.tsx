@@ -484,17 +484,33 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
         syncThermalPageSize();
         window.print();
       }
-      window.addEventListener('beforeprint', syncThermalPageSize);
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(function() {
+      function waitForImagesThenPrint() {
+        var imgs = Array.prototype.slice.call(document.images || []);
+        var pending = imgs.filter(function(img) { return !img.complete; });
+        if (pending.length === 0) {
           syncThermalPageSize();
           setTimeout(triggerPrint, 250);
+          return;
+        }
+        var done = 0;
+        function check() {
+          done++;
+          if (done >= pending.length) {
+            syncThermalPageSize();
+            setTimeout(triggerPrint, 200);
+          }
+        }
+        pending.forEach(function(img) {
+          img.addEventListener('load', check, { once: true });
+          img.addEventListener('error', check, { once: true });
         });
+        setTimeout(triggerPrint, 1200);
+      }
+      window.addEventListener('beforeprint', syncThermalPageSize);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(waitForImagesThenPrint);
       } else {
-        window.onload = function() {
-          syncThermalPageSize();
-          setTimeout(triggerPrint, 450);
-        };
+        window.onload = waitForImagesThenPrint;
       }
       window.onafterprint = function() {
         setTimeout(function() {
@@ -969,11 +985,43 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
               className="bg-white text-slate-950 p-3 font-sans text-xs leading-normal border border-slate-200 shadow-md box-border mx-auto"
             >
               <div className="text-center pb-2 border-b border-dashed border-slate-300">
+                {business.logo && (
+                  <div className="flex justify-center mb-1.5">
+                    <img
+                      src={business.logo}
+                      alt={business.name}
+                      onLoad={() => {
+                        const el = document.getElementById('printable-purchase-receipt');
+                        if (el) {
+                          const pxH = Math.max(el.scrollHeight || 0, Math.ceil(el.getBoundingClientRect().height || 0));
+                          if (pxH > 0) setThermalHeightMm(Math.max(40, Math.ceil((pxH * 25.4) / 96) + 4));
+                        }
+                      }}
+                      style={{
+                        maxHeight: `${Math.min(72, Math.max(40, Math.round(activeLogoSize * 0.65)))}px`,
+                        maxWidth: paperFormat === '58mm' ? '44mm' : '60mm',
+                        objectFit: 'contain',
+                      }}
+                      className="block mx-auto"
+                    />
+                  </div>
+                )}
                 <h2 className="font-extrabold text-base sm:text-lg leading-snug" dir="auto">{business.name}</h2>
                 <div className="text-[11px] text-slate-600">{lang === 'ar' ? 'وصل شراء وتوريد بضاعة' : 'Bon d\'achat et réception'}</div>
-                <div className="text-[11px] mt-0.5">{business.address} - {business.city}</div>
-                <div className="text-[11px] font-bold mt-0.5">{lang === 'ar' ? 'الهاتف:' : 'Tél:'} {business.phone}</div>
-                {business.ice && <div className="text-[10px] text-slate-500 mt-0.5">ICE: {business.ice}</div>}
+                {(business.address?.trim() || business.city?.trim()) && (
+                  <div className="text-[11px] mt-0.5 leading-snug">
+                    {[business.address?.trim(), business.city?.trim()].filter(Boolean).join(' - ')}
+                  </div>
+                )}
+                {business.phone?.trim() && (
+                  <div className="text-[11px] font-bold mt-0.5 flex items-center justify-center gap-1 flex-wrap">
+                    <span>{lang === 'ar' ? 'الهاتف:' : 'Tél:'}</span>
+                    <span dir="ltr" className="font-mono tabular-nums inline-block">
+                      {business.phone.trim()}
+                    </span>
+                  </div>
+                )}
+                {business.ice?.trim() && <div className="text-[10px] text-slate-500 mt-0.5">ICE: {business.ice.trim()}</div>}
               </div>
 
               <div className="py-2 border-b border-dashed border-slate-300 space-y-0.5 text-[11px]">
