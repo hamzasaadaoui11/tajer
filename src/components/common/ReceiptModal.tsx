@@ -15,7 +15,13 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatMAD } from '../../i18n/locales';
-import { generateSaleWhatsAppText, openWhatsApp } from '../../services/whatsapp';
+import {
+  generateSaleWhatsAppText,
+  generateSaleWhatsAppCaption,
+  buildWhatsAppUrl,
+  openWhatsApp
+} from '../../services/whatsapp';
+import { db } from '../../services/db';
 import { thermalPrinterService } from '../../services/thermalPrinter';
 import { ThermalPrinterGuideModal } from './ThermalPrinterGuideModal';
 import { MobilePrintOptionsModal } from './MobilePrintOptionsModal';
@@ -226,6 +232,12 @@ export const ReceiptModal: React.FC = () => {
   const [isBtPrinting, setIsBtPrinting] = useState(false);
   const [btSuccess, setBtSuccess] = useState(false);
   const [isEditingSale, setIsEditingSale] = useState(false);
+  const [isSharingWhatsApp, setIsSharingWhatsApp] = useState(false);
+  const [whatsappNotice, setWhatsappNotice] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+    whatsappUrl?: string;
+  } | null>(null);
 
   const isMobile = thermalPrinterService.isMobile();
   const isAndroid = thermalPrinterService.isAndroid();
@@ -714,10 +726,69 @@ export const ReceiptModal: React.FC = () => {
     }
   };
 
-  const handleWhatsApp = () => {
-    const text = generateSaleWhatsAppText(activeSaleReceipt, business);
-    const phone = activeSaleReceipt.customer_name ? '' : ''; // customer phone if available
-    openWhatsApp(phone, text);
+  const handleWhatsApp = async () => {
+    if (!activeSaleReceipt || isSharingWhatsApp) return;
+    const printEl = document.getElementById('printable-receipt');
+    if (!printEl) return;
+
+    setIsSharingWhatsApp(true);
+    setWhatsappNotice(null);
+
+    try {
+      const customer = activeSaleReceipt.customer_id
+        ? db.getCustomerById(activeSaleReceipt.customer_id)
+        : undefined;
+      const phone = customer?.phone || '';
+      const caption = generateSaleWhatsAppCaption(activeSaleReceipt, business, lang);
+      const formatLabel = paperFormat === 'A4' ? 'A4' : paperFormat;
+      const filename = `Facture-${activeSaleReceipt.invoice_number}-${formatLabel}`;
+      const title = lang === 'ar'
+        ? `فاتورة-${activeSaleReceipt.invoice_number}`
+        : `Facture-${activeSaleReceipt.invoice_number}`;
+
+      const result = await thermalPrinterService.shareReceiptAsPdf({
+        element: printEl,
+        filename,
+        title,
+        paperWidth: paperFormat
+      });
+
+      if (!result.success) {
+        setWhatsappNotice({
+          type: 'error',
+          message: result.error || (lang === 'ar' ? 'تعذر تجهيز ملف الفاتورة PDF.' : 'Impossible de générer le PDF.')
+        });
+        return;
+      }
+
+      if (result.method === 'cancelled') {
+        return;
+      }
+
+      if (result.method === 'native-share') {
+        setWhatsappNotice({
+          type: 'success',
+          message: lang === 'ar'
+            ? `تم تجهيز الفاتورة (${result.filename}) بنجاح للمشاركة عبر واتساب.`
+            : `Facture (${result.filename}) prête pour le partage WhatsApp.`
+        });
+        setTimeout(() => setWhatsappNotice(null), 5000);
+        return;
+      }
+
+      // Desktop / fallback: PDF was downloaded automatically; open WhatsApp with short caption
+      const whatsappUrl = buildWhatsAppUrl(phone, caption);
+      openWhatsApp(phone, caption);
+      setWhatsappNotice({
+        type: 'info',
+        message: lang === 'ar'
+          ? `تم تحميل الفاتورة كملف PDF (${result.filename}) — غير أرفق الملف فالمحادثة ديال واتساب وصيفطو للزبون.`
+          : `PDF téléchargé (${result.filename}) — joignez simplement le fichier dans WhatsApp et envoyez-le au client.`,
+        whatsappUrl
+      });
+    } finally {
+      setIsSharingWhatsApp(false);
+    }
   };
 
   const handleCopy = () => {
@@ -1280,6 +1351,40 @@ export const ReceiptModal: React.FC = () => {
           )}
         </div>
 
+        {/* Inline WhatsApp PDF Status Notice */}
+        {whatsappNotice && (
+          <div
+            className={`shrink-0 px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border-t no-print ${
+              whatsappNotice.type === 'error'
+                ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900'
+                : whatsappNotice.type === 'success'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900'
+                : 'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/40 dark:text-teal-200 dark:border-teal-900'
+            }`}
+          >
+            <span className="leading-snug">{whatsappNotice.message}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {whatsappNotice.whatsappUrl && (
+                <a
+                  href={whatsappNotice.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-[11px] font-extrabold whitespace-nowrap transition"
+                >
+                  {lang === 'ar' ? 'فتح واتساب' : 'Ouvrir WhatsApp'}
+                </a>
+              )}
+              <button
+                onClick={() => setWhatsappNotice(null)}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Fermer'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Actions Bar (Print, Bluetooth, WhatsApp, Modifier) - Fixed at bottom */}
         <div className="shrink-0 p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap sm:flex-nowrap gap-2 no-print justify-center items-center shadow-[0_-4px_16px_rgba(0,0,0,0.06)] z-10">
           {/* Modify Sale Button */}
@@ -1296,11 +1401,20 @@ export const ReceiptModal: React.FC = () => {
 
           <button
             onClick={handleWhatsApp}
-            className="flex-1 min-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-xl bg-[#00a884] hover:bg-[#008f6f] text-white font-extrabold text-xs sm:text-sm shadow-xs transition cursor-pointer active:scale-95"
-            title={lang === 'ar' ? 'إرسال عبر واتساب' : 'Envoyer via WhatsApp'}
+            disabled={isSharingWhatsApp}
+            className="flex-1 min-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-xl bg-[#00a884] hover:bg-[#008f6f] text-white font-extrabold text-xs sm:text-sm shadow-xs transition cursor-pointer active:scale-95 disabled:opacity-60"
+            title={lang === 'ar' ? 'إرسال الفاتورة كملف PDF عبر واتساب' : 'Envoyer la facture en PDF via WhatsApp'}
           >
-            <MessageCircle className="w-4 h-4 fill-current shrink-0" />
-            <span className="whitespace-nowrap">{lang === 'ar' ? 'إرسال واتساب' : 'WhatsApp'}</span>
+            {isSharingWhatsApp ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <MessageCircle className="w-4 h-4 fill-current shrink-0" />
+            )}
+            <span className="whitespace-nowrap">
+              {isSharingWhatsApp
+                ? (lang === 'ar' ? 'جاري التجهيز...' : 'Génération PDF...')
+                : (lang === 'ar' ? 'واتساب PDF' : 'WhatsApp PDF')}
+            </span>
           </button>
 
           {/* Thermal / Bluetooth Direct Print Button (Available for 58mm & 80mm) */}

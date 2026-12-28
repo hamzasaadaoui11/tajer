@@ -21,7 +21,6 @@ import {
 import { useApp } from '../../context/AppContext';
 import { db } from '../../services/db';
 import { Sale, SaleReturn, PaymentMethod } from '../../types';
-import { generateSaleWhatsAppText, openWhatsApp } from '../../services/whatsapp';
 import { formatMAD } from '../../i18n/locales';
 import { syncEngine } from '../../services/sync';
 import { getCartLineKey } from '../../utils/productSizes';
@@ -401,14 +400,11 @@ export const SalesView: React.FC = () => {
                     <CreditCard className="w-4 h-4" />
                   </button>
 
-                  {/* WhatsApp */}
+                  {/* Share PDF via WhatsApp */}
                   <button
-                    onClick={() => {
-                      const text = generateSaleWhatsAppText(sale, business);
-                      openWhatsApp('', text);
-                    }}
+                    onClick={() => setActiveSaleReceipt(sale)}
                     className="p-1.5 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-600 border border-emerald-200 dark:border-emerald-800 cursor-pointer transition"
-                    title={lang === 'ar' ? 'مشاركة الفاتورة عبر واتساب' : 'Partager sur WhatsApp'}
+                    title={lang === 'ar' ? 'فتح ومشاركة الفاتورة PDF عبر واتساب' : 'Ouvrir et partager la facture PDF sur WhatsApp'}
                   >
                     <Share2 className="w-4 h-4" />
                   </button>

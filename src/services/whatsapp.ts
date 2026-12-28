@@ -1,5 +1,5 @@
-import { Sale, Customer, Business } from '../types';
-import { formatMAD } from '../i18n/locales';
+import { Sale, Purchase, Customer, Business } from '../types';
+import { formatMAD, Language } from '../i18n/locales';
 
 /**
  * Format local Moroccan phone into international WhatsApp phone number
@@ -14,6 +14,34 @@ export function formatToWhatsAppNumber(phone: string): string {
     return clean;
   }
   return clean;
+}
+
+/**
+ * Generate a minimal one-line WhatsApp caption for a PDF sales invoice
+ */
+export function generateSaleWhatsAppCaption(sale: Sale, business: Business, lang: Language = 'ar'): string {
+  const store = business.name?.trim() ? ` - ${business.name.trim()}` : '';
+  if (lang === 'en') {
+    return `Invoice #${sale.invoice_number}${store}`;
+  }
+  if (lang === 'fr') {
+    return `Facture N° ${sale.invoice_number}${store}`;
+  }
+  return `فاتورة رقم ${sale.invoice_number}${store}`;
+}
+
+/**
+ * Generate a minimal one-line WhatsApp caption for a PDF purchase receipt
+ */
+export function generatePurchaseWhatsAppCaption(purchase: Purchase, business: Business, lang: Language = 'ar'): string {
+  const store = business.name?.trim() ? ` - ${business.name.trim()}` : '';
+  if (lang === 'en') {
+    return `Purchase #${purchase.invoice_number}${store}`;
+  }
+  if (lang === 'fr') {
+    return `Bon d'achat N° ${purchase.invoice_number}${store}`;
+  }
+  return `فاتورة شراء رقم ${purchase.invoice_number}${store}`;
 }
 
 /**
@@ -71,11 +99,19 @@ ${salesSummary}
 }
 
 /**
- * Open WhatsApp directly with pre-filled message
+ * Build WhatsApp deep link with pre-filled message
  */
-export function openWhatsApp(phone: string, text: string): void {
+export function buildWhatsAppUrl(phone: string, text: string): string {
   const targetNumber = formatToWhatsAppNumber(phone);
   const encodedText = encodeURIComponent(text);
-  const url = targetNumber ? `https://wa.me/${targetNumber}?text=${encodedText}` : `https://wa.me/?text=${encodedText}`;
-  window.open(url, '_blank');
+  return targetNumber ? `https://wa.me/${targetNumber}?text=${encodedText}` : `https://wa.me/?text=${encodedText}`;
+}
+
+/**
+ * Open WhatsApp directly with pre-filled message
+ */
+export function openWhatsApp(phone: string, text: string): boolean {
+  const url = buildWhatsAppUrl(phone, text);
+  const win = window.open(url, '_blank');
+  return Boolean(win);
 }

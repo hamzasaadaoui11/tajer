@@ -14,7 +14,11 @@ import {
 import { useApp } from '../../context/AppContext';
 import { Purchase, Supplier } from '../../types';
 import { formatMAD } from '../../i18n/locales';
-import { openWhatsApp } from '../../services/whatsapp';
+import {
+  generatePurchaseWhatsAppCaption,
+  buildWhatsAppUrl,
+  openWhatsApp
+} from '../../services/whatsapp';
 import { convertNumberToArabicWords, convertNumberToFrenchWords } from '../common/ReceiptModal';
 import { thermalPrinterService } from '../../services/thermalPrinter';
 import { ThermalPrinterGuideModal } from '../common/ThermalPrinterGuideModal';
@@ -47,6 +51,12 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
   const [previewCanvas, setPreviewCanvas] = useState<HTMLCanvasElement | null>(null);
   const [isBtPrinting, setIsBtPrinting] = useState(false);
   const [btSuccess, setBtSuccess] = useState(false);
+  const [isSharingWhatsApp, setIsSharingWhatsApp] = useState(false);
+  const [whatsappNotice, setWhatsappNotice] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+    whatsappUrl?: string;
+  } | null>(null);
 
   const isMobile = thermalPrinterService.isMobile();
   const isAndroid = thermalPrinterService.isAndroid();
@@ -527,21 +537,65 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
     }
   };
 
-  const handleShareWhatsApp = () => {
-    const lines = [
-      `*BON DE RÉCEPTION / ACHAT N° ${purchase.invoice_number}*`,
-      `المتجر: ${business.name}`,
-      `المورد: ${purchase.supplier_name}`,
-      `التاريخ: ${new Date(purchase.created_at).toLocaleDateString('ar-MA')}`,
-      `-----------------------------`,
-      ...purchase.items.map(it => `• ${it.product_name}${it.size ? ` (${it.size})` : ''} × ${it.quantity} = ${formatMAD(it.total)}`),
-      `-----------------------------`,
-      `*الإجمالي: ${formatMAD(purchase.total)}*`,
-      `المدفوع: ${formatMAD(purchase.amount_paid)}`,
-      purchase.amount_due > 0 ? `المتبقي في الذمة: ${formatMAD(purchase.amount_due)}` : `الحالة: مدفوع بالكامل`,
-      `طريقة الدفع: ${purchase.payment_method}`
-    ];
-    openWhatsApp(supplier?.phone || '', lines.join('\n'));
+  const handleShareWhatsApp = async () => {
+    if (!purchase || isSharingWhatsApp) return;
+    const printEl = document.getElementById('printable-purchase-receipt');
+    if (!printEl) return;
+
+    setIsSharingWhatsApp(true);
+    setWhatsappNotice(null);
+
+    try {
+      const phone = supplier?.phone || '';
+      const caption = generatePurchaseWhatsAppCaption(purchase, business, lang);
+      const formatLabel = paperFormat === 'A4' ? 'A4' : paperFormat;
+      const filename = `Achat-${purchase.invoice_number}-${formatLabel}`;
+      const title = lang === 'ar'
+        ? `فاتورة-شراء-${purchase.invoice_number}`
+        : `Achat-${purchase.invoice_number}`;
+
+      const result = await thermalPrinterService.shareReceiptAsPdf({
+        element: printEl,
+        filename,
+        title,
+        paperWidth: paperFormat
+      });
+
+      if (!result.success) {
+        setWhatsappNotice({
+          type: 'error',
+          message: result.error || (lang === 'ar' ? 'تعذر تجهيز ملف الفاتورة PDF.' : 'Impossible de générer le PDF.')
+        });
+        return;
+      }
+
+      if (result.method === 'cancelled') {
+        return;
+      }
+
+      if (result.method === 'native-share') {
+        setWhatsappNotice({
+          type: 'success',
+          message: lang === 'ar'
+            ? `تم تجهيز الفاتورة (${result.filename}) بنجاح للمشاركة عبر واتساب.`
+            : `Facture (${result.filename}) prête pour le partage WhatsApp.`
+        });
+        setTimeout(() => setWhatsappNotice(null), 5000);
+        return;
+      }
+
+      const whatsappUrl = buildWhatsAppUrl(phone, caption);
+      openWhatsApp(phone, caption);
+      setWhatsappNotice({
+        type: 'info',
+        message: lang === 'ar'
+          ? `تم تحميل الفاتورة كملف PDF (${result.filename}) — غير أرفق الملف فالمحادثة ديال واتساب وصيفطو للمورد.`
+          : `PDF téléchargé (${result.filename}) — joignez simplement le fichier dans WhatsApp et envoyez-le au fournisseur.`,
+        whatsappUrl
+      });
+    } finally {
+      setIsSharingWhatsApp(false);
+    }
   };
 
   return (
@@ -1110,15 +1164,58 @@ export const PurchaseReceiptModal: React.FC<PurchaseReceiptModalProps> = ({
           )}
         </div>
 
+        {/* Inline WhatsApp PDF Status Notice */}
+        {whatsappNotice && (
+          <div
+            className={`shrink-0 px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border-t no-print ${
+              whatsappNotice.type === 'error'
+                ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900'
+                : whatsappNotice.type === 'success'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900'
+                : 'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/40 dark:text-teal-200 dark:border-teal-900'
+            }`}
+          >
+            <span className="leading-snug">{whatsappNotice.message}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {whatsappNotice.whatsappUrl && (
+                <a
+                  href={whatsappNotice.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-[11px] font-extrabold whitespace-nowrap transition"
+                >
+                  {lang === 'ar' ? 'فتح واتساب' : 'Ouvrir WhatsApp'}
+                </a>
+              )}
+              <button
+                onClick={() => setWhatsappNotice(null)}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Fermer'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Actions Bar (Print, Bluetooth, WhatsApp) */}
         <div className="p-2.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap sm:flex-nowrap gap-2 no-print justify-center items-center">
           <button
             onClick={handleShareWhatsApp}
-            className="flex-1 min-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-xl bg-[#00a884] hover:bg-[#008f6f] text-white font-extrabold text-xs sm:text-sm shadow-xs transition cursor-pointer active:scale-95"
-            title={lang === 'ar' ? 'إرسال عبر واتساب' : 'Envoyer via WhatsApp'}
+            disabled={isSharingWhatsApp}
+            className="flex-1 min-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-xl bg-[#00a884] hover:bg-[#008f6f] text-white font-extrabold text-xs sm:text-sm shadow-xs transition cursor-pointer active:scale-95 disabled:opacity-60"
+            title={lang === 'ar' ? 'إرسال الفاتورة كملف PDF عبر واتساب' : 'Envoyer la facture en PDF via WhatsApp'}
           >
-            <MessageCircle className="w-4 h-4 fill-current shrink-0" />
-            <span className="whitespace-nowrap">{lang === 'ar' ? 'إرسال واتساب' : 'WhatsApp'}</span>
+            {isSharingWhatsApp ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <MessageCircle className="w-4 h-4 fill-current shrink-0" />
+            )}
+            <span className="whitespace-nowrap">
+              {isSharingWhatsApp
+                ? (lang === 'ar' ? 'جاري التجهيز...' : 'Génération PDF...')
+                : (lang === 'ar' ? 'واتساب PDF' : 'WhatsApp PDF')}
+            </span>
           </button>
 
           {/* Thermal / Bluetooth Direct Print Button (Available for Thermal 80mm) */}

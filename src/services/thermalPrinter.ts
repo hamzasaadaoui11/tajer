@@ -25,6 +25,21 @@ export interface BluetoothDeviceInfo {
   connected: boolean;
 }
 
+export interface ShareReceiptPdfOptions {
+  element: HTMLElement;
+  filename: string;
+  title: string;
+  caption?: string;
+  paperWidth?: '58mm' | '80mm' | 'A4';
+}
+
+export interface ShareReceiptPdfResult {
+  success: boolean;
+  method?: 'native-share' | 'download' | 'cancelled';
+  filename?: string;
+  error?: string;
+}
+
 export class ThermalPrinterService {
   private connectedDevice: any = null;
   private writeCharacteristic: any = null;
@@ -383,10 +398,17 @@ export class ThermalPrinterService {
     targetEl.style.flexWrap = computed.flexWrap;
     targetEl.style.justifyContent = computed.justifyContent;
     targetEl.style.alignItems = computed.alignItems;
+    targetEl.style.alignSelf = computed.alignSelf;
+    targetEl.style.gap = computed.gap;
     targetEl.style.boxSizing = computed.boxSizing;
     targetEl.style.width = computed.width;
     targetEl.style.minWidth = computed.minWidth;
     targetEl.style.maxWidth = computed.maxWidth;
+    if (sourceEl.tagName === 'IMG' || sourceEl.tagName === 'SVG') {
+      targetEl.style.height = computed.height;
+      targetEl.style.maxHeight = computed.maxHeight;
+      targetEl.style.objectFit = computed.objectFit;
+    }
     targetEl.style.paddingTop = computed.paddingTop;
     targetEl.style.paddingRight = computed.paddingRight;
     targetEl.style.paddingBottom = computed.paddingBottom;
@@ -467,10 +489,16 @@ export class ThermalPrinterService {
     const baseWidth = paperWidth === 'A4' ? 794 : paperWidth === '58mm' ? 384 : 576;
     const targetWidth = baseWidth * scaleMultiplier;
     
-    // Measure element's rendered on-screen dimensions
+    // Measure element's natural unscaled dimensions (A4 preview uses CSS transform scale on screen)
     const rect = element.getBoundingClientRect();
-    const sourceWidth = rect.width || (paperWidth === 'A4' ? 794 : paperWidth === '58mm' ? 220 : 302);
-    const sourceHeight = rect.height || element.scrollHeight;
+    const sourceWidth =
+      paperWidth === 'A4'
+        ? 794
+        : (element.offsetWidth || Math.round(rect.width) || (paperWidth === '58mm' ? 220 : 302));
+    const sourceHeight =
+      paperWidth === 'A4'
+        ? Math.max(element.scrollHeight || 0, element.offsetHeight || 0, 1123)
+        : Math.max(element.scrollHeight || 0, element.offsetHeight || 0, Math.round(rect.height));
 
     // Off-screen host container matching source element's natural width
     const container = document.createElement('div');
@@ -482,23 +510,48 @@ export class ThermalPrinterService {
     container.style.zIndex = '-9999';
 
     const clone = element.cloneNode(true) as HTMLElement;
-    clone.style.margin = '0';
-    clone.style.boxShadow = 'none';
-    clone.style.width = '100%';
-    clone.style.maxWidth = '100%';
-    clone.style.boxSizing = 'border-box';
-    clone.style.backgroundColor = '#ffffff';
-
     container.appendChild(clone);
     document.body.appendChild(container);
 
     // Recursively inline all computed styles onto the clone
     this.copyComputedStyles(element, clone);
 
-    // Allow DOM to settle
+    // Reset root positioning/transform after copying styles so scaled A4/thermal clones render cleanly
+    clone.style.position = 'relative';
+    clone.style.top = '0';
+    clone.style.left = '0';
+    clone.style.right = 'auto';
+    clone.style.bottom = 'auto';
+    clone.style.transform = 'none';
+    clone.style.margin = '0';
+    clone.style.boxShadow = 'none';
+    clone.style.width = `${sourceWidth}px`;
+    clone.style.maxWidth = `${sourceWidth}px`;
+    clone.style.boxSizing = 'border-box';
+    clone.style.backgroundColor = '#ffffff';
+    clone.style.height = 'auto';
+    if (paperWidth === 'A4') {
+      clone.style.minHeight = '1123px';
+    } else {
+      clone.style.minHeight = '0';
+    }
+
+    // Wait briefly for DOM & embedded images (e.g. store logo) to settle
+    const imgs = Array.from(clone.querySelectorAll('img'));
+    await Promise.all(
+      imgs.map(img =>
+        img.complete
+          ? Promise.resolve()
+          : new Promise<void>(resolve => {
+              img.addEventListener('load', () => resolve(), { once: true });
+              img.addEventListener('error', () => resolve(), { once: true });
+              setTimeout(resolve, 1000);
+            })
+      )
+    );
     await new Promise(r => setTimeout(r, 60));
 
-    const finalHeight = clone.offsetHeight || sourceHeight;
+    const finalHeight = Math.max(clone.scrollHeight || 0, clone.offsetHeight || 0, sourceHeight);
     const targetScale = targetWidth / sourceWidth;
 
     try {
@@ -553,14 +606,24 @@ export class ThermalPrinterService {
     }
   }
 
+  private sanitizePdfFilename(filename: string): string {
+    const cleaned = filename
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, '-')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    return (cleaned || 'facture').replace(/\.pdf$/i, '');
+  }
+
   /**
-   * Export canvas directly as an exact thermal roll PDF (80mm or 58mm)
+   * Build an exact-size PDF Blob & File from a rendered receipt canvas (58mm, 80mm, or A4)
    */
-  public downloadReceiptPdf(
-    canvas: HTMLCanvasElement, 
-    filename: string = 'ticket', 
+  public createReceiptPdfFromCanvas(
+    canvas: HTMLCanvasElement,
+    filename: string = 'ticket',
     paperWidth: '58mm' | '80mm' | 'A4' = '80mm'
-  ): void {
+  ): { pdf: jsPDF; blob: Blob; file: File; fileName: string } {
     const isA4 = paperWidth === 'A4';
     const paperWidthMm = isA4 ? 210 : paperWidth === '58mm' ? 58 : 80;
     const ratio = canvas.height / canvas.width;
@@ -575,12 +638,28 @@ export class ThermalPrinterService {
 
     const imgData = canvas.toDataURL('image/png', 0.95);
     pdf.addImage(imgData, 'PNG', 0, 0, paperWidthMm, paperHeightMm, undefined, 'FAST');
+
+    const safeBase = this.sanitizePdfFilename(filename);
+    const fileName = `${safeBase}.pdf`;
+    const blob = pdf.output('blob');
+    const file = new File([blob], fileName, { type: 'application/pdf' });
+    return { pdf, blob, file, fileName };
+  }
+
+  /**
+   * Export canvas directly as an exact thermal roll PDF (80mm, 58mm, or A4)
+   */
+  public downloadReceiptPdf(
+    canvas: HTMLCanvasElement, 
+    filename: string = 'ticket', 
+    paperWidth: '58mm' | '80mm' | 'A4' = '80mm'
+  ): void {
+    const { pdf, blob, fileName } = this.createReceiptPdfFromCanvas(canvas, filename, paperWidth);
     try {
-      const pdfBlob = pdf.output('blob');
-      const blobUrl = URL.createObjectURL(pdfBlob);
+      const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `${filename}.pdf`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       setTimeout(() => {
@@ -588,7 +667,64 @@ export class ThermalPrinterService {
         URL.revokeObjectURL(blobUrl);
       }, 2000);
     } catch {
-      pdf.save(`${filename}.pdf`);
+      pdf.save(fileName);
+    }
+  }
+
+  /**
+   * Generate a receipt PDF (80mm, 58mm, or A4) and share it natively (e.g. straight to WhatsApp on mobile),
+   * or download it cleanly when native file sharing is unavailable (e.g. desktop browsers).
+   */
+  public async shareReceiptAsPdf({
+    element,
+    filename,
+    title,
+    caption,
+    paperWidth = '80mm'
+  }: ShareReceiptPdfOptions): Promise<ShareReceiptPdfResult> {
+    try {
+      const canvas = await this.renderElementToCanvas(element, paperWidth, 2.0);
+      const { blob, file, fileName } = this.createReceiptPdfFromCanvas(canvas, filename, paperWidth);
+
+      const nav: any = navigator;
+      if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
+        try {
+          const shareData: ShareData = {
+            files: [file],
+            title
+          };
+          if (caption && caption.trim()) {
+            shareData.text = caption.trim();
+          }
+          await nav.share(shareData);
+          return { success: true, method: 'native-share', filename: fileName };
+        } catch (shareErr: any) {
+          if (shareErr?.name === 'AbortError') {
+            return { success: true, method: 'cancelled', filename: fileName };
+          }
+          console.warn('Native PDF share failed, falling back to download:', shareErr);
+        }
+      }
+
+      // Download fallback so user can immediately attach the generated PDF in WhatsApp
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        if (a.parentNode) document.body.removeChild(a);
+        URL.revokeObjectURL(blobUrl);
+      }, 2000);
+
+      return { success: true, method: 'download', filename: fileName };
+    } catch (e: any) {
+      if (e?.name === 'AbortError') {
+        return { success: true, method: 'cancelled' };
+      }
+      console.error('Share receipt PDF error:', e);
+      return { success: false, error: e?.message || 'فشل تجهيز ملف الفاتورة' };
     }
   }
 
